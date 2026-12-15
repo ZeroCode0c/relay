@@ -88,6 +88,10 @@ relay serve
 Abre la URL `http://IP:5000/?k=TOKEN` que imprime y listo. Para la consola en español:
 `RELAY_LANG=es relay serve` (si tu sistema no está ya en español).
 
+Con Nix (flake): `nix run github:ZeroCode0c/relay -- serve`, o añade
+`inputs.relay.url = "github:ZeroCode0c/relay"` e instala `relay.packages.${system}.default`
+(la skill está en `share/relay/skills/relay-remote`; los datos van a `~/.local/share/relay`).
+
 > **Ubicación:** Relay se instala en **`~/WS/bin/relay`**, la convención de este
 > sistema; la skill y la documentación asumen esa ruta. Otra ruta funciona
 > (`RELAY_DIR=/ruta ./install.sh`), pero no es la recomendada.
@@ -196,7 +200,8 @@ Los datos (`pastes.json`) y el token viven junto a `app.py`, se lance desde dond
 | `RELAY_HOST` | `0.0.0.0` | Interfaz de escucha |
 | `RELAY_TOKEN` | (generado) | Fija el token (`[A-Za-z0-9_-]`, 8-128) |
 | `RELAY_NOAUTH` | — | `1` desactiva el token (no recomendado) |
-| `RELAY_DATA` | `pastes.json` junto a `app.py` | Archivo de datos |
+| `RELAY_HOME` | junto a `app.py` si se puede escribir; si no, `~/.local/share/relay` | Directorio de datos (`pastes.json`, `.relay-token`) |
+| `RELAY_DATA` | `pastes.json` en el directorio de datos | Archivo de datos |
 | `RELAY_DEBUG` | — | `1` registra cada petición en la consola (sin el token) |
 | `RELAY_PUBLIC_URL` | — | Dirección(es) por las que otras PCs llegan al servidor y que no se pueden detectar (dominio, proxy, puerto redirigido), separadas por comas; van primero |
 | `RELAY_LANG` | el del sistema (`LANG`), si no `en` | Idioma del servidor: consola, canal de bienvenida y scripts de quien no elige idioma |
@@ -437,7 +442,10 @@ archivo por idioma en `i18n/`, con las mismas claves.
 
 ## Almacenamiento
 
-`pastes.json` (junto a `app.py`), escrito de forma atómica y bajo un lock:
+`pastes.json` y `.relay-token` viven en el directorio de datos: `$RELAY_HOME` si está
+definida; si no, junto a `app.py` cuando se puede escribir ahí (un clon de git); si no, en
+instalaciones de solo lectura como Nix, `${XDG_DATA_HOME:-~/.local/share}/relay`.
+`pastes.json` se escribe de forma atómica y bajo un lock:
 
 ```
 { "pastes": { "<slug>": { id, title, lang, shell, content, rev, run_seq, key,

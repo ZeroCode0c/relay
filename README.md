@@ -89,6 +89,10 @@ relay serve
 Open the `http://IP:5000/?k=TOKEN` URL it prints and you're done. The console uses your
 system language (`LANG`); force one with `RELAY_LANG=en relay serve`.
 
+With Nix (flake): `nix run github:ZeroCode0c/relay -- serve`, or add
+`inputs.relay.url = "github:ZeroCode0c/relay"` and install `relay.packages.${system}.default`
+(the skill is in `share/relay/skills/relay-remote`; data goes to `~/.local/share/relay`).
+
 > **Location:** Relay is installed in **`~/WS/bin/relay`**, this system's convention;
 > the skill and the docs assume that path. Another path works
 > (`RELAY_DIR=/path ./install.sh`), but isn't recommended.
@@ -196,7 +200,8 @@ The data (`pastes.json`) and the token live next to `app.py`, wherever it's laun
 | `RELAY_HOST` | `0.0.0.0` | Listening interface |
 | `RELAY_TOKEN` | (generated) | Fixes the token (`[A-Za-z0-9_-]`, 8-128) |
 | `RELAY_NOAUTH` | — | `1` disables the token (not recommended) |
-| `RELAY_DATA` | `pastes.json` next to `app.py` | Data file |
+| `RELAY_HOME` | next to `app.py` if writable, else `~/.local/share/relay` | Data directory (`pastes.json`, `.relay-token`) |
+| `RELAY_DATA` | `pastes.json` in the data directory | Data file |
 | `RELAY_DEBUG` | — | `1` logs every request to the console (without the token) |
 | `RELAY_PUBLIC_URL` | — | Address(es) other PCs reach the server at that can't be detected (domain, reverse proxy, forwarded port), comma-separated; listed first |
 | `RELAY_LANG` | the system's (`LANG`), else `en` | Server language: console, welcome channel and scripts for those who don't pick one |
@@ -440,7 +445,10 @@ language in `i18n/`, all with the same keys.
 
 ## Storage
 
-`pastes.json` (next to `app.py`), written atomically and under a lock:
+`pastes.json` and `.relay-token` live in the data directory: `$RELAY_HOME` if set; else
+next to `app.py` when that's writable (a git clone); else, for read-only installs such as
+Nix, `${XDG_DATA_HOME:-~/.local/share}/relay`. `pastes.json` is written atomically and
+under a lock:
 
 ```
 { "pastes": { "<slug>": { id, title, lang, shell, content, rev, run_seq, key,

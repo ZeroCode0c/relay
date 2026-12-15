@@ -46,12 +46,18 @@ def free_port() -> int:
 
 
 class Server:
-    def __init__(self, data_file: str, app_dir: str = ROOT, cmd: list | None = None, lang: str = "es"):
+    def __init__(self, data_file: str | None, app_dir: str = ROOT, cmd: list | None = None,
+                 lang: str = "es", env_extra: dict | None = None, token: str | None = TOKEN):
         self.port = free_port()
         self.base = f"http://{HOST}:{self.port}"
-        env = dict(os.environ, RELAY_DATA=data_file, RELAY_TOKEN=TOKEN, RELAY_LANG=lang,
+        env = dict(os.environ, RELAY_LANG=lang,
                    RELAY_PUBLIC_URL="http://relay.example:8080",
-                   RELAY_HOST=HOST, RELAY_PORT=str(self.port))
+                   RELAY_HOST=HOST, RELAY_PORT=str(self.port), **(env_extra or {}))
+        for key, value in (("RELAY_DATA", data_file), ("RELAY_TOKEN", token)):
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         env.pop("RELAY_NOAUTH", None)
         self.log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(cmd or [sys.executable, os.path.join(app_dir, "app.py")],
@@ -1105,6 +1111,41 @@ def t15_install(srv, tmp):
         s.stop()
 
 
+def t17_datos_fuera_del_codigo(srv, tmp):
+    # Instalado en un sitio de solo lectura (p. ej. la store de Nix), los datos van a
+    # ${XDG_DATA_HOME}/relay; con RELAY_HOME, adonde diga. El cliente encuentra el token.
+    app = os.path.join(tmp, "ro-app")
+    files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           cwd=ROOT, capture_output=True, check=True).stdout.decode().split("\0")
+    for f in filter(None, files):
+        if f.endswith(".py") or f.startswith(("static/", "i18n/", "bin/")):
+            os.makedirs(os.path.dirname(os.path.join(app, f)), exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, f), os.path.join(app, f))
+    for parent, dirs, _ in os.walk(app):
+        os.chmod(parent, 0o555)
+    try:
+        for label, extra, expected in (
+            ("XDG", {"XDG_DATA_HOME": os.path.join(tmp, "xdg")}, os.path.join(tmp, "xdg", "relay")),
+            ("RELAY_HOME", {"RELAY_HOME": os.path.join(tmp, "home-data")}, os.path.join(tmp, "home-data")),
+        ):
+            s = Server(None, app_dir=app, env_extra=extra, token=None)
+            try:
+                token_file = os.path.join(expected, ".relay-token")
+                ok(os.path.isfile(token_file), f"{label}: token en {expected}")
+                eq(oct(os.stat(token_file).st_mode & 0o777), oct(0o600), f"{label}: permisos del token")
+                env = dict(os.environ, RELAY_URL=s.base, **extra)
+                env.pop("RELAY_TOKEN", None)
+                p = subprocess.run([os.path.join(app, "bin", "relay"), "ls"], env=env,
+                                   capture_output=True, timeout=30)
+                eq(p.returncode, 0, f"{label}: relay ls con el token de {expected}: {p.stderr.decode()}")
+            finally:
+                s.stop()
+        ok(not os.path.exists(os.path.join(app, ".relay-token")), "no escribe junto al código")
+    finally:
+        for parent, dirs, _ in os.walk(app):
+            os.chmod(parent, 0o755)
+
+
 # ── ejecución ─────────────────────────────────────────────────────────────────
 
 class Skip(Exception):
@@ -1118,7 +1159,8 @@ TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("9", "long-poll", t9_longpoll), ("10", "extremo a extremo (bash)", t10_e2e_bash),
          ("11-12", "watch + relay run", t11_t12_watch_y_relay_run),
          ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
-         ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n)]
+         ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n),
+         ("17", "datos fuera del código (RELAY_HOME / XDG)", t17_datos_fuera_del_codigo)]
 
 
 def main() -> int:

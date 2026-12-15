@@ -2,7 +2,8 @@
 # relay — terminal (and agent) client for Relay. Needs only bash + curl (+ python3).
 #
 # Config:  RELAY_URL   (default http://localhost:5000)
-#          RELAY_TOKEN (default: read from ../.relay-token next to app.py)
+#          RELAY_TOKEN (default: read from .relay-token in $RELAY_HOME, next to app.py,
+#                       or in ${XDG_DATA_HOME:-~/.local/share}/relay — like app.py)
 #          RELAY_LANG  (message language: en, es…; default: your system's, else English)
 #
 #   relay serve                              start the server (python3 app.py)
@@ -35,8 +36,12 @@ here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 URL="${RELAY_URL:-http://localhost:5000}"
 URL="${URL%/}"
 TOKEN="${RELAY_TOKEN:-}"
-if [ -z "$TOKEN" ] && [ -r "$here/.relay-token" ]; then
-  TOKEN="$(tr -d '[:space:]' <"$here/.relay-token")"
+if [ -z "$TOKEN" ]; then
+  # Same data directory as app.py: $RELAY_HOME, else next to app.py, else XDG.
+  for f in ${RELAY_HOME:+"$RELAY_HOME/.relay-token"} "$here/.relay-token" \
+           "${XDG_DATA_HOME:-$HOME/.local/share}/relay/.relay-token"; do
+    if [ -r "$f" ]; then TOKEN="$(tr -d '[:space:]' <"$f")"; break; fi
+  done
 fi
 AUTH=()
 [ -n "$TOKEN" ] && AUTH=(-H "X-Token: $TOKEN")

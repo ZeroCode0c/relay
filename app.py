@@ -10,7 +10,10 @@ Variables de entorno (todas opcionales):
                              en .relay-token, así los oneliners no caducan)
   RELAY_NOAUTH=1        desactiva el token (¡cualquiera en la LAN podrá
                              cambiar los comandos que ejecutas!)
-  RELAY_DATA=ruta.json  archivo de datos (por defecto pastes.json junto a app.py)
+  RELAY_HOME=dir        directorio de datos (pastes.json y .relay-token). Por defecto
+                             junto a app.py si se puede escribir ahí (un clon); si no
+                             (instalado con Nix…), ${XDG_DATA_HOME:-~/.local/share}/relay
+  RELAY_DATA=ruta.json  archivo de datos (por defecto pastes.json en RELAY_HOME)
   RELAY_DEBUG=1         registra cada petición en la consola (sin el token)
 
 Acceso por roles (lector < editor < admin):
@@ -66,8 +69,25 @@ from urllib.parse import parse_qs, unquote
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-DATA_FILE  = os.environ.get("RELAY_DATA") or os.path.join(BASE_DIR, "pastes.json")
-TOKEN_FILE = os.path.join(BASE_DIR, ".relay-token")
+
+
+def _data_dir():
+    """Where pastes.json and .relay-token live: $RELAY_HOME if set; else next to app.py
+    when that's writable (a git clone, as always); else (a read-only install such as Nix)
+    ${XDG_DATA_HOME:-~/.local/share}/relay."""
+    env = os.environ.get("RELAY_HOME")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    if os.access(BASE_DIR, os.W_OK):
+        return BASE_DIR
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(xdg, "relay")
+
+
+DATA_DIR   = _data_dir()
+os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+DATA_FILE  = os.environ.get("RELAY_DATA") or os.path.join(DATA_DIR, "pastes.json")
+TOKEN_FILE = os.path.join(DATA_DIR, ".relay-token")
 HOST       = os.environ.get("RELAY_HOST", "0.0.0.0")
 PORT       = int(os.environ.get("RELAY_PORT", "5000"))
 # Direcciones por las que otras PCs llegan al servidor y que no se pueden detectar
