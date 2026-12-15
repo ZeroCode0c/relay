@@ -403,6 +403,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128            # cola de conexiones (el defecto, 5, se queda corto con long-poll)
     address_family = socket.AF_INET6 if ":" in HOST else socket.AF_INET
 
     def handle_error(self, request, client_address):

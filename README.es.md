@@ -2,6 +2,11 @@
 
 [English](README.md) · **Español**
 
+[![tests](https://github.com/ZeroCode0c/relay/actions/workflows/tests.yml/badge.svg)](https://github.com/ZeroCode0c/relay/actions/workflows/tests.yml)
+![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue)
+![sin dependencias](https://img.shields.io/badge/dependencias-ninguna-brightgreen)
+[![MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
+
 **Manda comandos a cualquier PC de tu red con un solo oneliner, y recibe la salida de
 vuelta.** Todo por HTTP: sin SSH, sin agentes, sin servicios que configurar, sin instalar
 nada en las otras PCs.
@@ -488,6 +493,10 @@ prueba la API, los runners, el long-poll, bash de extremo a extremo, el modo wat
 `relay run`, la web (Chromium headless), `install.sh` y los idiomas (catálogos completos,
 claves usadas, errores y scripts traducidos). La de PowerShell se omite si no
 hay `pwsh`; con Nix: `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
+
+## Licencia
+
+[MIT](LICENSE)
 
 ## Limitaciones conocidas
 

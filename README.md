@@ -2,6 +2,11 @@
 
 **English** · [Español](README.es.md)
 
+[![tests](https://github.com/ZeroCode0c/relay/actions/workflows/tests.yml/badge.svg)](https://github.com/ZeroCode0c/relay/actions/workflows/tests.yml)
+![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue)
+![no dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+[![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Send commands to any PC on your network with a single one-liner, and get the output
 back.** All over HTTP: no SSH, no agents, no services to configure, nothing to install on
 the other PCs.
@@ -491,6 +496,10 @@ the API, the runners, long-polling, bash end to end, watch mode, `relay run`, th
 (headless Chromium), `install.sh` and the languages (complete catalogs, used keys,
 translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
 `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
+
+## License
+
+[MIT](LICENSE)
 
 ## Known limitations
 
