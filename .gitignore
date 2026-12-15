@@ -7,3 +7,5 @@ pastes.json.*
 env/
 __pycache__/
 *.pyc
+# registros
+*.log

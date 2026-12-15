@@ -94,9 +94,33 @@ code,pre,.mono{font-family:var(--mono)}
 .lan-url{padding:3px 14px;font-size:11px;font-family:var(--mono);color:var(--dim);cursor:pointer;overflow-wrap:anywhere}
 .lan-url:hover{color:var(--blue)}
 .lan-url b{font-family:var(--sans);font-weight:500;color:var(--muted);margin-right:4px}
-.access-box{border-top:1px solid var(--border);padding-bottom:10px}
-.access-item{padding:5px 14px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
-.access-item.pending{background:var(--hover)}
+/* Rol (barra superior) y panel Personas */
+.whoami{display:flex;align-items:center;gap:8px;min-width:0}
+.role-badge{font-size:12px;padding:4px 9px;border-radius:6px;white-space:nowrap;border:1px solid var(--border);color:var(--text);overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.role-badge.role-admin{border-color:rgba(200,240,96,.45);color:var(--accent)}
+.role-badge.role-editor{border-color:rgba(96,200,240,.45);color:var(--blue)}
+#btn-people .badge{background:var(--accent);color:#0d0d0d;border-radius:9px;font-size:10px;font-weight:700;padding:1px 6px}
+dialog.people{margin:auto;width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 48px);background:var(--panel);color:var(--text);
+  border:1px solid var(--border);border-radius:12px;padding:0;overflow:hidden}
+dialog.people[open]{display:flex;flex-direction:column}
+dialog.people::backdrop{background:rgba(0,0,0,.6)}
+.dlg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.dlg-head h2{font-size:16px;font-weight:600}
+.dlg-body{padding:16px 18px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:20px}
+.dlg-body h3{font-size:13px;font-weight:600;margin-bottom:8px}
+.roles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.roles div{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:11px;color:var(--dim);line-height:1.45}
+.roles b{display:block;font-size:13px;color:var(--text);margin-bottom:3px}
+.access-list{display:flex;flex-direction:column;gap:6px}
+.access-item{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:9px 12px;font-size:12px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.access-item.pending{border-color:rgba(200,240,96,.35)}
+.access-item .who{flex:1;min-width:150px;display:flex;flex-direction:column;gap:2px;overflow-wrap:anywhere}
+.access-item .who small{color:var(--dim);font-size:11px}
+.access-code-sm{font-family:var(--mono);font-size:16px;letter-spacing:3px;color:var(--blue)}
+select.role-select{background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:5px 6px;outline:none;cursor:pointer}
+#invite-form input{flex:1;min-width:160px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:7px 10px;outline:none}
+#invite-form input:focus{border-color:var(--blue)}
+.invite-box{margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;padding:12px;border-radius:8px;border:1px solid rgba(200,240,96,.35);background:var(--accent-d)}
 
 /* Solo lectura */
 .ro #btn-new,.ro #btn-del,.ro #btn-save,.ro .w-only{display:none !important}
@@ -175,6 +199,10 @@ textarea.code::placeholder{color:var(--muted)}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .hint{font-size:12px;color:var(--dim);line-height:1.5}
 .warn{font-size:12px;color:var(--amber);line-height:1.5;padding:8px 12px;border-radius:8px;background:rgba(240,184,96,.08);border:1px solid rgba(240,184,96,.25)}
+.keynote{display:flex;gap:12px;align-items:flex-start;font-size:12px;color:var(--dim);line-height:1.5;padding:10px 12px;border-radius:8px;background:var(--card);border:1px solid var(--border)}
+.keynote > span{flex:1;min-width:0}
+.keynote b{color:var(--text);font-weight:600}
+.keynote code{font-family:var(--mono);color:var(--accent)}
 .waiting{margin-left:32px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);padding:10px 12px;border:1px dashed var(--border);border-radius:8px;flex-wrap:wrap}
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--blue);animation:pulse 1.6s ease-in-out infinite;flex-shrink:0}
 @keyframes pulse{0%,100%{opacity:.25}50%{opacity:1}}
@@ -222,7 +250,13 @@ textarea.code::placeholder{color:var(--muted)}
 .login-card input:focus{border-color:var(--blue)}
 .login-card .btn{padding:9px 12px;justify-content:center}
 .login-card form{display:flex;flex-direction:column;gap:8px}
-.login-sep{text-align:center;font-size:12px;color:var(--dim)}
+.login-title{font-family:var(--serif);font-size:22px;font-weight:700}
+.login-err{color:var(--red)}
+.login-msg b{color:var(--text);font-weight:600}
+.login-alt{border-top:1px solid var(--border);padding-top:12px}
+.login-alt summary{cursor:pointer;font-size:12px;color:var(--dim);list-style-position:inside}
+.login-alt summary:hover{color:var(--text)}
+.login-alt form{margin-top:10px}
 .access-code{font-family:var(--mono);font-size:30px;letter-spacing:6px;text-align:center;color:var(--blue)}
 
 /* Toast */
@@ -263,6 +297,8 @@ textarea.code::placeholder{color:var(--muted)}
       <div class="logo">re<span>lay</span></div>
       <div class="tagline">Ejecuta comandos en otras PCs de tu red y mira el resultado aquí</div>
       <div class="topbar-gap"></div>
+      <span class="whoami" id="whoami"></span>
+      <button class="btn" id="btn-people" hidden>👥 Personas <span class="badge" id="people-badge" hidden></span></button>
       <button class="btn btn-accent" id="btn-new">＋ Nuevo canal</button>
     </header>
 
@@ -279,7 +315,6 @@ textarea.code::placeholder{color:var(--muted)}
         <span><i class="status-dot"></i>sin ejecutar</span>
       </div>
       <div class="sidebar-foot" id="lan" hidden></div>
-      <div class="access-box" id="access" hidden></div>
     </aside>
 
     <main class="main">
@@ -332,6 +367,33 @@ textarea.code::placeholder{color:var(--muted)}
     </main>
   </div>
 </div>
+<dialog class="people" id="people" aria-labelledby="people-title">
+  <div class="dlg-head">
+    <h2 id="people-title">👥 Personas con acceso</h2>
+    <button class="btn btn-sm" id="people-close">Cerrar</button>
+  </div>
+  <div class="dlg-body">
+    <div class="roles" id="roles"></div>
+    <section>
+      <h3 id="pend-title">Esperando aprobación</h3>
+      <div class="access-list" id="access-pending"></div>
+    </section>
+    <section>
+      <h3>Invitar a alguien</h3>
+      <p class="hint">Crea un enlace personal con un rol. Quien lo abra entra directamente, sin esperar aprobación.</p>
+      <form class="row" id="invite-form">
+        <input id="inv-name" placeholder="Nombre (p. ej. «Ana»)" maxlength="40" autocomplete="off"/>
+        <span id="inv-role-slot"></span>
+        <button class="btn btn-accent" type="submit">Crear invitación</button>
+      </form>
+      <div id="inv-result"></div>
+    </section>
+    <section>
+      <h3 id="list-title">Con acceso</h3>
+      <div class="access-list" id="access"></div>
+    </section>
+  </div>
+</dialog>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -533,7 +595,8 @@ const state = {
   access: [],            // solicitudes de acceso (panel del dueño)
   accessLoop: null,
   accessWait: null,
-  readOnly: false,       // /ver, o sin token: se puede mirar y copiar oneliners, no editar
+  readOnly: false,       // /ver o rol lector: se puede mirar y copiar oneliners, no editar
+  isAdmin: false,        // rol admin: gestiona personas y roles
 };
 
 const ts = p => p.updated || p.created || '';
@@ -868,7 +931,13 @@ function renderRunCtl(force = false){
       h('pre', {class:'code-box', title:'Clic para copiar', onclick:() => copyText(ol)}, ol),
       h('div', {class:'row'},
         h('button', {class:'btn btn-accent', onclick:() => copyText(ol)}, '📋 Copiar oneliner'),
-        h('span', {class:'hint'}, 'Ábrelo en ' + where + ' de la otra PC, pega y pulsa Enter. No necesita contraseña ni instalar nada.')));
+        h('span', {class:'hint'}, 'Ábrelo en ' + where + ' de la otra PC, pega y pulsa Enter. No hace falta instalar nada.')),
+      h('div', {class:'keynote'},
+        h('span', null, '🔑 La línea lleva la ', h('b', null, 'clave secreta de este canal'),
+          ' (', h('code', null, 'c=…'), '). Sin ella el servidor responde «no existe», así que nadie puede ejecutar ',
+          'ni ver el canal adivinando su nombre. Compártela solo con quien deba ejecutarlo.'),
+        h('button', {class:'btn btn-sm btn-danger w-only', onclick:rotateKey,
+          title:'Genera una clave nueva; las líneas ya pegadas dejan de funcionar'}, 'Cambiar clave')));
   }
   box.append(inner);
   out.push(box);
@@ -945,27 +1014,6 @@ function renderAll(){
   renderHist();
   renderRunCtl(true);
   renderRuns();
-}
-
-// ── Solo lectura ─────────────────────────────────────────────────────────────
-function denyRO(){
-  if (!state.readOnly) return false;
-  toast('Solo lectura — entra con el token para editar', true);
-  return true;
-}
-
-function applyReadOnly(){
-  document.body.classList.toggle('ro', state.readOnly);
-  if (!state.readOnly) return;
-  $('title').readOnly = true;
-  $('code').readOnly = true;
-  $('lang').disabled = true;
-  $('slug').title = '';
-  const onVer = isVer();
-  $('btn-new').after(
-    h('span', {class:'ro-badge', title:'Puedes ver los canales, copiar oneliners y ver las salidas, pero no editar'}, '👁 Solo lectura'),
-    onVer ? h('a', {class:'btn', href:'/'}, 'Editar')
-          : h('button', {class:'btn', onclick:showLogin}, 'Entrar con token'));
 }
 
 // ── Draft edits ──────────────────────────────────────────────────────────────
@@ -1203,6 +1251,17 @@ async function setShell(sh){
   }
 }
 
+async function rotateKey(){
+  if (denyRO()) return;
+  const id = state.activeId;
+  if (!id || !confirm('¿Cambiar la clave de este canal?\n\nLas líneas que ya pegaste en otras PCs (también las que están en modo «cada vez que guardes») dejarán de funcionar y tendrás que copiar la nueva.')) return;
+  try {
+    const p = await api(pasteUrl(id, '/key'), {method:'POST'});
+    if (state.activeId === id) { state.full = Object.assign({}, state.full || {}, p); loadOneliners(id); }
+    toast('Clave cambiada — copia la línea nueva');
+  } catch (e) { fail(e, 'No se pudo cambiar la clave'); }
+}
+
 function setMode(m){
   state.mode = m;
   store.set('relay.mode', m);
@@ -1299,9 +1358,22 @@ function onNewRuns(id, runs){
   renderRuns();
 }
 
-// ── Acceso (401): token o solicitud de acceso aprobada ────────────────────────
+// ── Acceso: pedirlo (lo aprueba un admin con un rol) o entrar con un token ───
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 const isVer = () => location.pathname.replace(/\/+$/, '') === '/ver';
+
+const ROLE_INFO = {
+  viewer: {label:'Lector', icon:'👁', help:'Ve los canales y sus salidas y copia los oneliners. No puede cambiar nada.'},
+  editor: {label:'Editor', icon:'✏️', help:'Además crea, edita y borra comandos y salidas.'},
+  admin:  {label:'Admin',  icon:'🛡', help:'Además decide quién entra, con qué rol, y puede quitar accesos.'},
+};
+const roleLabel = r => (ROLE_INFO[r] || {label:r}).label;
+
+function roleSelect(value, onchange, id){
+  return h('select', {class:'role-select', id, title:'Qué podrá hacer esta persona',
+                      onchange: onchange ? e => onchange(e.target.value) : null},
+    Object.entries(ROLE_INFO).map(([k, i]) => h('option', {value:k, selected: k === value}, i.icon + ' ' + i.label)));
+}
 
 function showLogin(){
   if (state.loggedOut) return;
@@ -1328,23 +1400,16 @@ async function accessScreen(msg){
 
 function drawAccess(msg){
   state.accessWait = null;
-  const tok = h('input', {type:'password', placeholder:'Token', autocomplete:'current-password'});
-  const name = h('input', {placeholder:'Tu nombre o equipo (opcional)', maxlength:'40'});
-  const reqBtn = h('button', {class:'btn', type:'submit'}, 'Solicitar acceso de solo lectura');
+  const name = h('input', {id:'req-name', placeholder:'Tu nombre (p. ej. «Ana · portátil»)', maxlength:'40', autocomplete:'name'});
+  const reqBtn = h('button', {class:'btn btn-accent', type:'submit'}, 'Pedir acceso');
+  const tok = h('input', {id:'tok-input', type:'password', placeholder:'Pega aquí el token o la invitación', autocomplete:'current-password'});
+  const tokErr = h('p', {class:'login-msg login-err', hidden:true});
   loginCard(
-    msg ? h('p', {class:'login-msg', style:'color:var(--red)'}, msg) : null,
-    h('form', {onsubmit: e => {
-        e.preventDefault();
-        const v = tok.value.trim();
-        if (!v) { tok.focus(); return; }
-        state.dirty = false;
-        location.href = '/?k=' + encodeURIComponent(v);
-      }},
-      h('p', {class:'login-msg'}, 'Con el token (se muestra en la consola del servidor): acceso completo'),
-      tok,
-      h('button', {class:'btn btn-accent', type:'submit'}, 'Entrar')),
-    h('div', {class:'login-sep'}, '— o —'),
-    h('form', {onsubmit: async e => {
+    h('h1', {class:'login-title'}, 'Entrar a Relay'),
+    msg ? h('p', {class:'login-msg login-err'}, msg) : null,
+    h('p', {class:'login-msg'}, 'Pide acceso y un administrador te aceptará y elegirá qué puedes hacer: ',
+      h('b', null, 'ver'), ', ', h('b', null, 'editar'), ' o ', h('b', null, 'administrar'), '.'),
+    h('form', {id:'req-form', onsubmit: async e => {
         e.preventDefault();
         reqBtn.disabled = true;
         try {
@@ -1359,19 +1424,37 @@ function drawAccess(msg){
           toast('No se pudo enviar la solicitud: ' + err.message, true);
         }
       }},
-      h('p', {class:'login-msg'}, 'Sin token: pide acceso y el dueño del servidor lo aprueba. Podrás ver los canales, las salidas y copiar oneliners.'),
-      name,
-      reqBtn));
-  tok.focus();
+      name, reqBtn),
+    h('details', {class:'login-alt'},
+      h('summary', null, '¿Te dieron un token o una invitación?'),
+      h('form', {id:'tok-form', onsubmit: async e => {
+          e.preventDefault();
+          const v = tok.value.trim();
+          if (!v) { tok.focus(); return; }
+          // Se comprueba antes de ir: un token incorrecto no deja cookie y no diría nada.
+          let role = 'none';
+          try {
+            const r = await fetch('/api/config', {cache:'no-store', headers:{'X-Token': v}});
+            role = (await r.json()).role;
+          } catch { /* sin red */ }
+          if (role === 'none') { tokErr.textContent = 'Ese token no es válido (o la invitación fue revocada).'; tokErr.hidden = false; return; }
+          state.dirty = false;
+          location.href = '/?k=' + encodeURIComponent(v);
+        }},
+        tok, tokErr,
+        h('button', {class:'btn', type:'submit'}, 'Entrar con el token'))));
+  name.focus();
 }
 
 async function waitingScreen(d){
   const mine = state.accessWait = {};
   loginCard(
-    h('p', {class:'login-msg'}, 'Solicitud #' + d.id + ' enviada. Esperando a que el dueño del servidor la acepte…'),
+    h('h1', {class:'login-title'}, 'Solicitud enviada'),
+    h('p', {class:'login-msg'}, 'Dile este código a quien administra Relay, para que compruebe que eres tú:'),
     h('div', {class:'access-code'}, d.code),
-    h('p', {class:'login-msg'}, 'Comprueba con el dueño que ve este mismo código.'),
-    h('button', {class:'btn', onclick:() => drawAccess()}, 'Usar el token en su lugar'));
+    h('p', {class:'login-msg'}, h('span', {class:'pulse', style:'display:inline-block;margin-right:8px'}),
+      'Esperando a que te acepten… esta página se abrirá sola.'),
+    h('button', {class:'btn', onclick:() => drawAccess()}, 'Tengo un token, usarlo en su lugar'));
   while (state.accessWait === mine) {
     let me;
     try {
@@ -1385,7 +1468,39 @@ async function waitingScreen(d){
   }
 }
 
-// ── Panel de accesos (solo el dueño, con token) ──────────────────────────────
+// ── Tu rol (insignia en la barra superior) ───────────────────────────────────
+function denyRO(){
+  if (!state.readOnly) return false;
+  toast(isVer() ? 'Vista de solo lectura — abre la web normal para editar'
+                : 'Tu rol es Lector: solo puedes ver. Pide a un admin el rol Editor.', true);
+  return true;
+}
+
+function applyRole(){
+  const c = state.config || {};
+  document.body.classList.toggle('ro', state.readOnly);
+  if (state.readOnly) {
+    $('title').readOnly = true;
+    $('code').readOnly = true;
+    $('lang').disabled = true;
+    $('slug').title = '';
+  }
+  const role = c.role || 'viewer';
+  const info = ROLE_INFO[role] || ROLE_INFO.viewer;
+  const name = c.me && c.me.name;
+  const badge = isVer()
+    ? h('span', {class:'ro-badge', title:'Esta dirección (/ver) siempre es de solo lectura'}, '👁 Vista de solo lectura')
+    : h('span', {class:'role-badge role-' + role + (state.readOnly ? ' ro-badge' : ''),
+                 title: (name ? name + ' — ' : '') + info.label + ': ' + info.help},
+        info.icon + ' ' + (name ? name + ' · ' : '') + info.label + (state.readOnly ? ' · solo puedes ver' : ''));
+  const extra = [];
+  if (isVer() && c.can_write) extra.push(h('a', {class:'btn', href:'/'}, 'Editar'));
+  if (!isVer() && role !== 'admin') extra.push(h('button', {class:'btn btn-sm', onclick:showLogin, title:'Entrar con otro token o invitación'}, 'Cambiar'));
+  $('whoami').replaceChildren(badge, ...extra);
+  $('btn-people').hidden = !state.isAdmin;
+}
+
+// ── Personas (solo admin) ────────────────────────────────────────────────────
 async function accessLoop(){
   const mine = state.accessLoop = {};
   let v = null;
@@ -1394,11 +1509,12 @@ async function accessLoop(){
     try {
       const d = await api('/api/access' + (v == null ? '' : '?v=' + v + '&wait=25'));
       if (state.accessLoop !== mine) return;
+      const first = v == null;
       v = d.v;
       state.access = d.requests || [];
       for (const a of state.access) {
-        if (a.status === 'pending' && !seen.has(a.id))
-          toast('Solicitud de acceso #' + a.id + ' (' + a.code + ')' + (a.name ? ' de ' + a.name : '') + ' — revísala en la barra lateral');
+        if (a.status === 'pending' && !seen.has(a.id) && !first)
+          toast((a.name || 'Alguien') + ' pide acceso (código ' + a.code + ') — ábrelo en 👥 Personas');
         seen.add(a.id);
       }
       renderAccessPanel();
@@ -1411,33 +1527,81 @@ async function accessLoop(){
 function stopAccessPoll(){ state.accessLoop = null; }
 
 function renderAccessPanel(){
-  const box = $('access');
   const list = state.access || [];
   const pend = list.filter(a => a.status === 'pending');
   const ok = list.filter(a => a.status === 'approved');
-  box.hidden = !pend.length && !ok.length;
-  const who = a => [a.name, a.ip].filter(Boolean).join(' · ') || '?';
-  box.replaceChildren(
-    h('div', {class:'section-label'}, 'Accesos de solo lectura'),
-    ...pend.map(a => h('div', {class:'access-item pending', title: a.ua || ''},
-      h('span', null, h('b', null, a.code), ' #' + a.id + ' · ' + who(a)),
-      h('span', null,
-        h('button', {class:'btn btn-sm btn-accent', onclick:() => decideAccess(a.id, 'approve')}, 'Aceptar'), ' ',
-        h('button', {class:'btn btn-sm btn-danger', onclick:() => decideAccess(a.id, 'deny')}, 'Rechazar')))),
-    ...ok.map(a => h('div', {class:'access-item', title: (a.ua || '') + (a.last_seen ? ' · visto ' + fmtDate(a.last_seen) : '')},
-      h('span', null, '✓ #' + a.id + ' · ' + who(a)),
-      h('button', {class:'btn btn-sm', onclick:() => revokeAccess(a)}, 'Revocar'))));
+  const badge = $('people-badge');
+  badge.hidden = !pend.length;
+  badge.textContent = pend.length;
+  $('btn-people').title = pend.length ? plural(pend.length, 'persona espera', 'personas esperan') + ' tu aprobación' : 'Quién tiene acceso y con qué rol';
+  const who = a => h('div', {class:'who'},
+    h('b', null, a.name || 'Sin nombre'),
+    h('small', null, [a.kind === 'invite' ? 'invitación' : 'pidió acceso', a.ip,
+      a.status === 'approved' ? (a.last_seen ? 'visto ' + fmtAgo(a.last_seen) : 'aún no ha entrado') : fmtAgo(a.created)]
+      .filter(Boolean).join(' · ')));
+
+  $('pend-title').textContent = 'Esperando aprobación' + (pend.length ? ' (' + pend.length + ')' : '');
+  $('access-pending').replaceChildren(...(pend.length ? pend.map(a => {
+    const sel = roleSelect('viewer');
+    return h('div', {class:'access-item pending', title: a.ua || ''},
+      who(a),
+      h('span', {class:'access-code-sm', title:'Pide a esa persona que te diga su código: debe coincidir'}, a.code),
+      h('label', {class:'row', style:'gap:6px'}, 'como', sel),
+      h('button', {class:'btn btn-sm btn-accent', onclick:() => decideAccess(a.id, 'approve', sel.value)}, 'Aceptar'),
+      h('button', {class:'btn btn-sm btn-danger', onclick:() => decideAccess(a.id, 'deny')}, 'Rechazar'));
+  }) : [h('p', {class:'hint'}, 'Nadie está esperando. Quien abra Relay sin acceso podrá pedirlo y aparecerá aquí.')]));
+
+  $('list-title').textContent = 'Con acceso (' + ok.length + ')';
+  $('access').replaceChildren(
+    h('div', {class:'access-item me'},
+      h('div', {class:'who'}, h('b', null, state.config && state.config.me && state.config.me.name ? state.config.me.name + ' (tú)' : 'Tú'),
+        h('small', null, state.config && state.config.me && state.config.me.kind === 'token' ? 'token maestro de la consola del servidor' : 'tu sesión')),
+      h('span', {class:'role-badge role-admin'}, '🛡 Admin')),
+    ...ok.map(a => h('div', {class:'access-item', title: a.ua || ''},
+      who(a),
+      roleSelect(a.role || 'viewer', r => changeRole(a, r)),
+      h('button', {class:'btn btn-sm btn-danger', onclick:() => revokeAccess(a)}, 'Quitar acceso'))));
 }
 
-async function decideAccess(id, action){
-  try { await api('/api/access/' + id + '/' + action, {method:'POST'}); }
-  catch (e) { fail(e, 'No se pudo decidir la solicitud'); }
+async function decideAccess(id, action, role){
+  try {
+    await api('/api/access/' + id + '/' + action, {method:'POST', body: action === 'approve' ? {role} : undefined});
+    toast(action === 'approve' ? 'Aceptado como ' + roleLabel(role) : 'Solicitud rechazada');
+  } catch (e) { fail(e, 'No se pudo decidir la solicitud'); }
+}
+
+async function changeRole(a, role){
+  try { await api('/api/access/' + a.id, {method:'PUT', body:{role}}); toast((a.name || '#' + a.id) + ' ahora es ' + roleLabel(role)); }
+  catch (e) { fail(e, 'No se pudo cambiar el rol'); renderAccessPanel(); }
 }
 
 async function revokeAccess(a){
-  if (!confirm('¿Revocar el acceso de solo lectura #' + a.id + ' (' + (a.name || a.ip) + ')?')) return;
-  try { await api('/api/access/' + a.id, {method:'DELETE'}); toast('Acceso revocado'); }
-  catch (e) { fail(e, 'No se pudo revocar'); }
+  if (!confirm('¿Quitar el acceso a ' + (a.name || a.ip || '#' + a.id) + '? Dejará de ver Relay al momento.')) return;
+  try { await api('/api/access/' + a.id, {method:'DELETE'}); toast('Acceso quitado'); }
+  catch (e) { fail(e, 'No se pudo quitar el acceso'); }
+}
+
+async function createInvite(e){
+  e.preventDefault();
+  const name = $('inv-name').value.trim();
+  if (!name) { $('inv-name').focus(); return; }
+  const role = $('inv-role').value;
+  try {
+    const d = await api('/api/invites', {method:'POST', body:{name, role}});
+    $('inv-name').value = '';
+    $('inv-result').replaceChildren(h('div', {class:'invite-box'},
+      h('p', null, '✓ Invitación para ', h('b', null, d.name), ' como ', h('b', null, roleLabel(d.role)),
+        '. Envíale este enlace: al abrirlo entra directamente.'),
+      h('pre', {class:'code-box', onclick:() => copyText(d.url), title:'Clic para copiar'}, d.url),
+      h('div', {class:'row'},
+        h('button', {class:'btn btn-sm btn-accent', onclick:() => copyText(d.url)}, '📋 Copiar enlace'),
+        h('span', {class:'hint'}, 'Solo se muestra ahora. Es personal: si se pierde o se filtra, quita ese acceso y crea otro.'))));
+  } catch (err) { fail(err, 'No se pudo crear la invitación'); }
+}
+
+function openPeople(){
+  const d = $('people');
+  if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
@@ -1451,6 +1615,11 @@ function bindEvents(){
   $('btn-save').addEventListener('click', save);
   $('btn-next').addEventListener('click', () => setTab('run'));
   $('slug').addEventListener('click', renameSlug);
+  $('btn-people').addEventListener('click', openPeople);
+  $('people-close').addEventListener('click', () => $('people').close());
+  $('invite-form').addEventListener('submit', createInvite);
+  $('inv-role-slot').replaceWith(roleSelect('viewer', null, 'inv-role'));
+  $('roles').replaceChildren(...Object.values(ROLE_INFO).map(i => h('div', null, h('b', null, i.icon + ' ' + i.label), i.help)));
 
   $('title').addEventListener('input', e => { state.draft.title = e.target.value; markDirty(); });
   $('title').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('code').focus(); } });
@@ -1492,9 +1661,10 @@ async function init(){
     state.config = await api('/api/config');
     if (state.config.role === 'none') { showLogin(); return; }
     state.readOnly = isVer() || !state.config.can_write;
-    applyReadOnly();
+    state.isAdmin = !!state.config.can_admin && !isVer();
+    applyRole();
     renderLan();
-    if (state.config.can_write && !state.readOnly && state.config.auth) accessLoop();
+    if (state.isAdmin && state.config.auth) accessLoop();
   } catch (e) {
     if (e.status === 401) return;
   }

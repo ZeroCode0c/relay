@@ -13,18 +13,23 @@ Variables de entorno (todas opcionales):
   RELAY_DATA=ruta.json  archivo de datos (por defecto pastes.json junto a app.py)
   RELAY_DEBUG=1         registra cada petición en la consola (sin el token)
 
-Acceso, dos maneras de autenticarse:
-  · token (?k=TOKEN, cabecera X-Token o cookie)  → todo (leer y escribir)
-  · solicitud de acceso aprobada por el dueño     → solo lectura (cookie relay_view)
-    Quien abre la web sin token pide acceso; el dueño la acepta en su web, o con
-    `relay access ok ID` (la solicitud también se anuncia en esta consola).
-Los runners (/r, /w) y el envío de salidas (POST /o/<slug>) son públicos: los oneliners
-de las otras PCs no llevan token.
+Acceso por roles (lector < editor < admin):
+  · lector: ve canales, historial y salidas, y copia oneliners
+  · editor: además crea, edita y borra comandos y salidas
+  · admin:  además aprueba solicitudes, invita, cambia roles y revoca accesos
+Dos maneras de entrar, ambas con un rol que decide un admin:
+  · pedir acceso en la web; un admin lo aprueba eligiendo el rol (o `relay access ok ID ROL`)
+  · una invitación personal (/?k=INVITACIÓN o cabecera X-Token) que crea un admin
+El token maestro (.relay-token, se muestra al arrancar) es el admin inicial.
+Los runners (/r, /w) y el envío de salidas (POST /o/<slug>) no piden el token sino la
+clave del canal (?c=CLAVE, la llevan sus oneliners). Sin ella responden 404 como si el
+canal no existiera.
 
 Rutas principales:
-  /                      interfaz web (editable con el token; solo lectura con acceso aprobado)
+  /                      interfaz web (lo que permite el rol de quien entra)
   /ver                   interfaz web siempre en solo lectura
-  /api/access            solicitudes de acceso (pedir, consultar, aprobar, revocar)
+  /api/access            accesos (pedir, consultar, aprobar con rol, cambiar rol, revocar)
+  /api/invites           invitaciones personales con rol (admin)
   /p/<slug>              leer / escribir / borrar contenido crudo (curl)
   /r/<slug>[.sh|.ps1|.cmd]  runner: script que ejecuta el comando y devuelve la salida
   /w/<slug>.sh|.ps1      watch: espera nuevas versiones y pregunta antes de cada una
@@ -76,6 +81,9 @@ OUTPUT_MAX_WAIT = 300               # long-poll de /o/<slug>?wait=
 ACCESS_TTL      = 3600              # s que duran las solicitudes pendientes o rechazadas
 MAX_PENDING     = 20                # solicitudes pendientes a la vez (se descartan las viejas)
 COOKIE_AGE      = 365 * 24 * 3600
+ROLES           = ("viewer", "editor", "admin")      # de menos a más
+ROLE_ALIAS      = {"lector": "viewer", "viewer": "viewer", "read": "viewer",
+                   "editor": "editor", "write": "editor", "admin": "admin"}
 
 SHELLS   = ("auto", "bash", "powershell", "cmd")
 RUN_EXT  = {"sh": "bash", "ps1": "powershell", "cmd": "cmd"}
@@ -220,10 +228,12 @@ class App:
         if need != "public":
             have = current_role()
             if have == "none":
-                return err_response(401, "acceso requerido: token (?k=TOKEN o cabecera X-Token) "
-                                         "o una solicitud de acceso aprobada")
-            if need == "write" and have != "write":
-                return err_response(403, "solo lectura: hace falta el token para modificar")
+                return err_response(401, "acceso requerido: un token o invitación (?k= o cabecera "
+                                         "X-Token) o una solicitud de acceso aprobada")
+            need_role = {"read": "viewer", "write": "editor", "admin": "admin"}[need]
+            if ROLES.index(have) < ROLES.index(need_role):
+                return err_response(403, {"editor": "tu rol es lector: solo puedes ver",
+                                          "admin": "hace falta el rol admin"}[need_role])
         req.read_body(rfile)
         rv = fn(**m.groupdict())
         if isinstance(rv, tuple):        # (respuesta, status)
@@ -364,16 +374,50 @@ def request_token() -> str | None:
             or request.cookies.get("relay_token"))
 
 
-def current_role() -> str:
-    """"write" con el token; "read" con una solicitud de acceso aprobada; si no, "none"."""
-    if token_ok(request_token()):
-        return "write"
+def key_ok(p: dict) -> bool:
+    """Runners y envío de salidas: la clave del canal (?c= o X-Relay-Key) o el token."""
+    c = request.args.get("c") or request.headers.get("X-Relay-Key")
+    if c and p.get("key") and hmac.compare_digest(c.encode(), p["key"].encode()):
+        return True
+    return token_ok(request_token())
+
+
+def keyed(slug: str) -> dict:
+    """El canal si la clave es válida; si no, el mismo 404 que un canal inexistente
+    (quien rastrea URLs no puede distinguir «no existe» de «clave incorrecta»)."""
+    p = store.pastes.get(slug)
+    if p is None or not key_ok(p):
+        raise ApiError(404, f"no existe '{slug}'")
+    return p
+
+
+def current_access() -> dict | None:
+    """El acceso aprobado de quien hace la petición: una invitación (?k=, X-Token) o la
+    cookie relay_view (solicitud aprobada o invitación ya abierta en la web)."""
     with store.lock:
-        a = find_access(request.cookies.get("relay_view"))
-        if a and a["status"] == "approved":
-            a["last_seen"] = now()          # en memoria; se guarda con el próximo cambio
-            return "read"
-    return "none"
+        for secret in (request_token(), request.cookies.get("relay_view")):
+            a = find_access(secret)
+            if a and a["status"] == "approved":
+                a["last_seen"] = now()      # en memoria; se guarda con el próximo cambio
+                return a
+    return None
+
+
+def current_role() -> str:
+    """"admin" con el token maestro; si no, el rol del acceso aprobado; si no hay, "none"."""
+    if token_ok(request_token()):
+        return "admin"
+    a = current_access()
+    return a.get("role", "viewer") if a else "none"
+
+
+def parse_role(v, default: str | None = None) -> str:
+    if v is None and default:
+        return default
+    role = ROLE_ALIAS.get(str(v).strip().lower()) if isinstance(v, str) else None
+    if role is None:
+        raise ApiError(400, "rol inválido: usa viewer (lector), editor o admin")
+    return role
 
 
 # ── Errores ───────────────────────────────────────────────────────────────────
@@ -439,6 +483,9 @@ class Store:
         self.access_ver = 0                 # cambia con cada cambio en las solicitudes de acceso
         self.db = self._load()
         self.db.setdefault("access", {})    # solicitudes de acceso (no cuenta como migración)
+        for a in self.db["access"].values():     # accesos de antes de los roles: lectores
+            a.setdefault("role", "viewer")
+            a.setdefault("kind", "request")
 
     # .. carga y migración ..
     def _load(self) -> dict:
@@ -483,6 +530,9 @@ class Store:
                 if field not in p:
                     p[field] = default
                     changed = True
+            if not p.get("key"):
+                p["key"] = new_key()
+                changed = True
             if "rev" not in p:
                 for i, h in enumerate(hist, 1):
                     h.setdefault("rev", i)
@@ -515,10 +565,16 @@ class Store:
         return p
 
 
+def new_key() -> str:
+    """Clave de canal: va en sus oneliners y es lo único que abre /r, /w y POST /o."""
+    return secrets.token_urlsafe(9)          # 12 caracteres [A-Za-z0-9_-], 72 bits
+
+
 def new_paste(pid: str, title: str, lang: str, content: str, shell: str = "auto") -> dict:
     ts = now()
     return {"id": pid, "title": title, "lang": lang, "shell": shell, "content": content,
-            "rev": 1, "run_seq": 0, "created": ts, "updated": ts, "history": []}
+            "rev": 1, "run_seq": 0, "created": ts, "updated": ts, "history": [],
+            "key": new_key()}
 
 
 def set_content(p: dict, content: str) -> bool:
@@ -611,6 +667,7 @@ def summary(p: dict) -> dict:
 def full(p: dict) -> dict:
     d = summary(p)
     d["history"] = list(p["history"])
+    d["key"] = p.get("key")
     return d
 
 
@@ -640,26 +697,27 @@ def base_url() -> str:
 
 
 def _url(base: str, path: str, **params) -> str:
-    """URL para las otras PCs: sin token (runners, watch y envío de salidas son públicos)."""
+    """URL para las otras PCs: nunca lleva el token; los runners se abren con la clave del canal."""
     q = [f"{k}={v}" for k, v in params.items() if v is not None]
     return f"{base}{path}" + ("?" + "&".join(q) if q else "")
 
 
-def oneliners(slug: str, base: str) -> dict:
+def oneliners(slug: str, base: str, key: str) -> dict:
     def sh(url):  return f"bash -c \"$(curl -fsS '{url}')\""
     def ps(url):  return f"irm '{url}' | iex"
     def cmd(url): return f'curl -fsSo "%TEMP%\\relay-{slug}.cmd" "{url}" && "%TEMP%\\relay-{slug}.cmd"'
+    def u(kind, ext, **kw): return _url(base, f"/{kind}/{slug}.{ext}", c=key, **kw)
     return {
-        "bash": {"interactive": sh(_url(base, f"/r/{slug}.sh", i=1)),
-                 "direct":      sh(_url(base, f"/r/{slug}.sh")),
-                 "watch":       sh(_url(base, f"/w/{slug}.sh")),
-                 "watch_direct": sh(_url(base, f"/w/{slug}.sh", direct=1))},
-        "powershell": {"interactive": ps(_url(base, f"/r/{slug}.ps1", i=1)),
-                       "direct":      ps(_url(base, f"/r/{slug}.ps1")),
-                       "watch":       ps(_url(base, f"/w/{slug}.ps1")),
-                       "watch_direct": ps(_url(base, f"/w/{slug}.ps1", direct=1))},
-        "cmd": {"interactive": cmd(_url(base, f"/r/{slug}.cmd", i=1)),
-                "direct":      cmd(_url(base, f"/r/{slug}.cmd")),
+        "bash": {"interactive": sh(u("r", "sh", i=1)),
+                 "direct":      sh(u("r", "sh")),
+                 "watch":       sh(u("w", "sh")),
+                 "watch_direct": sh(u("w", "sh", direct=1))},
+        "powershell": {"interactive": ps(u("r", "ps1", i=1)),
+                       "direct":      ps(u("r", "ps1")),
+                       "watch":       ps(u("w", "ps1")),
+                       "watch_direct": ps(u("w", "ps1", direct=1))},
+        "cmd": {"interactive": cmd(u("r", "cmd", i=1)),
+                "direct":      cmd(u("r", "cmd")),
                 "watch":       None,
                 "watch_direct": None},
     }
@@ -819,29 +877,36 @@ def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: st
 RENDER = {"bash": render_sh, "powershell": render_ps, "cmd": render_cmd}
 
 
-def render_watch_sh(slug: str, base: str, direct: bool = False) -> str:
-    url = _url(base, f"/r/{slug}.sh", i=0 if direct else 1)
+def render_watch_sh(slug: str, base: str, key: str, direct: bool = False) -> str:
+    url = _url(base, f"/r/{slug}.sh", c=key, i=0 if direct else 1)
     how = "directo: ejecuta cada versión sin preguntar" if direct else "pide confirmación en cada versión"
     return f"""\
 # Relay watch{" directo" if direct else ""} · canal {slug}
 __relay_watch() {{
-  local __relay_h __relay_s __relay_nr __relay_rev=0
+  local __relay_h __relay_s __relay_nr __relay_code __relay_rev=0
   __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
   trap 'rm -f "$__relay_h"; echo; exit 130' INT
   printf '\\033[36m[relay] vigilando canal %s (%s) — Ctrl+C para salir\\033[0m\\n' {_sq(slug)} {_sq(how)} >&2
   while :; do
-    __relay_s=$(curl -fsS -m 90 -D "$__relay_h" {_sq(url)}"&after=$__relay_rev&wait=55") || {{ sleep 3; continue; }}
+    __relay_s=$(curl -sS -m 90 -D "$__relay_h" {_sq(url)}"&after=$__relay_rev&wait=55") || {{ sleep 3; continue; }}
+    __relay_code=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^HTTP\\/[0-9.]* \\([0-9]*\\).*/\\1/p' | tail -n 1)
+    case "$__relay_code" in
+      200|204) ;;
+      404) printf '[relay] el canal %s ya no existe o su clave cambió: copia de nuevo el oneliner desde la web\\n' {_sq(slug)} >&2
+           rm -f "$__relay_h"; trap - INT; return 1 ;;
+      *) sleep 3; continue ;;
+    esac
     __relay_nr=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^[Xx]-[Rr]ev: *//p' | tail -n 1)
     [ -n "$__relay_nr" ] && __relay_rev=$__relay_nr
-    [ -n "$__relay_s" ] && bash -c "$__relay_s"
+    [ "$__relay_code" = 200 ] && [ -n "$__relay_s" ] && bash -c "$__relay_s"
   done
 }}
 __relay_watch
 """
 
 
-def render_watch_ps(slug: str, base: str, direct: bool = False) -> str:
-    url = _url(base, f"/r/{slug}.ps1", i=0 if direct else 1)
+def render_watch_ps(slug: str, base: str, key: str, direct: bool = False) -> str:
+    url = _url(base, f"/r/{slug}.ps1", c=key, i=0 if direct else 1)
     how = "directo: ejecuta cada version sin preguntar" if direct else "pide confirmacion en cada version"
     return f"""\
 # Relay watch{" directo" if direct else ""} - canal {slug}
@@ -850,7 +915,11 @@ $relay_rev = 0
 Write-Host '[relay] vigilando canal {slug} ({how}) - Ctrl+C para salir' -ForegroundColor Cyan
 while ($true) {{
   try {{ $relay_r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri ('{url}&after=' + $relay_rev + '&wait=55') }}
-  catch {{ Start-Sleep -Seconds 3; continue }}
+  catch {{
+    $relay_sc = 0; try {{ $relay_sc = [int]$_.Exception.Response.StatusCode }} catch {{ }}
+    if ($relay_sc -eq 404) {{ Write-Warning '[relay] el canal {slug} ya no existe o su clave cambio: copia de nuevo el oneliner desde la web'; break }}
+    Start-Sleep -Seconds 3; continue
+  }}
   $relay_nr = @($relay_r.Headers['X-Rev'])[0]
   if ($relay_nr) {{ $relay_rev = [int]$relay_nr }}
   if ($relay_r.StatusCode -eq 200 -and $relay_r.Content) {{ Invoke-Expression ([string]$relay_r.Content) }}
@@ -873,7 +942,7 @@ def detect_shell(p: dict) -> str:
     return "powershell" if "PowerShell" in ua else "bash"
 
 
-@app.get("/r/<name>", access="public")      # oneliners sin token
+@app.get("/r/<name>", access="public")      # se abre con la clave del canal (o el token)
 def runner(name):
     slug, _, ext = name.partition(".")
     check_slug(slug)
@@ -885,6 +954,7 @@ def runner(name):
     want_rev = int_arg("rev")
 
     with store.lock:
+        key = keyed(slug)["key"]             # antes de esperar: sin clave no hay long-poll
         if after is not None and wait:
             store.cond.wait_for(
                 lambda: slug not in store.pastes or store.pastes[slug]["rev"] > after, wait)
@@ -899,7 +969,7 @@ def runner(name):
     if not content.strip():
         raise ApiError(409, f"el canal '{slug}' está vacío")
 
-    out_url = _url(base_url(), f"/o/{slug}", rev=rev)
+    out_url = _url(base_url(), f"/o/{slug}", rev=rev, c=key)
     script = RENDER[shell](slug, rev, content, interactive, out_url)
     return text(script, X_Rev=rev, X_Shell=shell)
 
@@ -909,13 +979,14 @@ def watcher(name):
     slug, _, ext = name.partition(".")
     check_slug(slug)
     with store.lock:
-        p = store.get(slug)
+        p = keyed(slug)
+        key = p["key"]
         shell = RUN_EXT.get(ext) if ext else detect_shell(p)
     direct = request.args.get("direct", "") in ("1", "true", "s", "y")
     if shell == "bash":
-        return text(render_watch_sh(slug, base_url(), direct))
+        return text(render_watch_sh(slug, base_url(), key, direct))
     if shell == "powershell":
-        return text(render_watch_ps(slug, base_url(), direct))
+        return text(render_watch_ps(slug, base_url(), key, direct))
     raise ApiError(400, "watch solo existe para bash (.sh) y PowerShell (.ps1)")
 
 
@@ -937,16 +1008,18 @@ def _num(v: str | None, cast):
         return None
 
 
-@app.post("/o/<slug>", access="public")     # lo usan los runners, que no llevan token
+@app.post("/o/<slug>", access="public")     # los runners: con la clave del canal (o el token)
 def post_output(slug):
     check_slug(slug)
+    with store.lock:
+        keyed(slug)                          # sin clave no se lee el cuerpo
     raw = request.get_data(cache=False)
     truncated = len(raw) > MAX_OUTPUT
     if truncated:
         raw = raw[-MAX_OUTPUT:]
     output = raw.decode("utf-8", "replace")
     with store.lock:
-        p = store.get(slug)
+        p = keyed(slug)
         p["run_seq"] += 1
         run = {
             "id": p["run_seq"], "at": now(),
@@ -1039,7 +1112,11 @@ def clear_output(slug):
 def api_config():
     ip = lan_ip()
     role = current_role()
-    return jsonify(auth=TOKEN is not None, role=role, can_write=role == "write",
+    a = None if role in ("none",) or token_ok(request_token()) else current_access()
+    me = ({"id": a["id"], "name": a.get("name"), "kind": a.get("kind")} if a
+          else ({"name": None, "kind": "token"} if role == "admin" else None))
+    return jsonify(auth=TOKEN is not None, role=role, me=me,
+                   can_write=role in ("editor", "admin"), can_admin=role == "admin",
                    lan_urls=[f"http://{ip}:{PORT}"] if ip else [])
 
 
@@ -1159,8 +1236,18 @@ def api_clear_runs(pid):
 @app.get("/api/pastes/<pid>/oneliners")
 def api_oneliners(pid):
     with store.lock:
-        store.get(pid)
-    return jsonify(oneliners(pid, base_url()))
+        key = store.get(pid)["key"]
+    return jsonify(oneliners(pid, base_url(), key))
+
+
+@app.post("/api/pastes/<pid>/key")
+def api_new_key(pid):
+    """Nueva clave de canal: los oneliners ya pegados dejan de funcionar."""
+    with store.lock:
+        p = store.get(pid)
+        p["key"] = new_key()
+        store.save()
+        return jsonify(full(p))
 
 
 # ── Solicitudes de acceso (solo lectura sin token) ───────────────────────────
@@ -1195,17 +1282,21 @@ def access_changed() -> None:
 
 
 def _access_mine(a: dict) -> dict:
-    return {"id": a["id"], "status": a["status"], "code": a["code"]}
+    d = {"id": a["id"], "status": a["status"], "code": a["code"]}
+    if a["status"] == "approved":
+        d["role"] = a.get("role", "viewer")
+    return d
 
 
 def _access_owner(a: dict) -> dict:
-    return {k: a.get(k) for k in ("id", "status", "code", "name", "ip", "ua",
+    return {k: a.get(k) for k in ("id", "status", "code", "name", "ip", "ua", "role", "kind",
                                    "created", "decided", "last_seen")}
 
 
 @app.post("/api/access", access="public")
 def access_request():
-    """Pide acceso de solo lectura. Deja la cookie relay_view y devuelve {id, status, code}."""
+    """Pide acceso (el rol lo elige un admin al aprobar). Deja la cookie relay_view y
+    devuelve {id, status, code}."""
     data = json_body()                      # exige application/json: una web ajena no puede
     name = (opt_str(data, "name", 40) or "").strip()
     with store.lock:
@@ -1225,10 +1316,12 @@ def access_request():
             "name": name or None, "ip": request.remote_addr,
             "ua": (request.headers.get("User-Agent") or "")[:120] or None,
             "created": now(), "ts": time.time(), "decided": None, "last_seen": None,
+            "role": None, "kind": "request",
         }
         access_changed()
     print(f"🔔 Relay: solicitud de acceso #{aid} · código {a['code']} · {name or 'sin nombre'} · "
-          f"{a['ip']}  →  acéptala en la web o con: relay access ok {aid}", flush=True)
+          f"{a['ip']}  →  acéptala en la web o con: relay access ok {aid} [lector|editor|admin]",
+          flush=True)
     resp = json_response(_access_mine(a), 201)
     resp.cookies.append(f"relay_view={secret}; Max-Age={COOKIE_AGE}; Path=/; HttpOnly; SameSite=Strict")
     return resp
@@ -1251,7 +1344,7 @@ def access_me():
         return json_response(_access_mine(a) if a else {"status": "none"})
 
 
-@app.get("/api/access", access="write")
+@app.get("/api/access", access="admin")
 def access_list():
     """Solicitudes y accesos (para el dueño). ?v=V&wait=N espera a que algo cambie."""
     v    = int_arg("v")
@@ -1265,14 +1358,19 @@ def access_list():
         return json_response({"v": store.access_ver, "requests": [_access_owner(a) for a in items]})
 
 
-@app.post("/api/access/<aid>/<action>", access="write")
+@app.post("/api/access/<aid>/<action>", access="admin")
 def access_decide(aid, action):
+    """approve [{role}] (por defecto lector) · deny."""
     if action not in ("approve", "deny"):
         raise ApiError(404, "acción desconocida (approve o deny)")
+    data = request.get_json(silent=True)
+    role = parse_role((data or {}).get("role") if isinstance(data, dict) else None, "viewer")
     with store.lock:
         a = store.db["access"].get(aid)
         if a is None:
             raise ApiError(404, f"no existe la solicitud #{aid}")
+        if action == "approve":
+            a["role"] = role
         a["status"] = "approved" if action == "approve" else "denied"
         a["decided"] = now()
         a["ts"] = time.time()
@@ -1280,7 +1378,45 @@ def access_decide(aid, action):
         return json_response(_access_owner(a))
 
 
-@app.delete("/api/access/<aid>")
+@app.put("/api/access/<aid>", access="admin")
+def access_update(aid):
+    """Cambia el rol o el nombre de un acceso: {role?, name?}."""
+    data = json_body()
+    with store.lock:
+        a = store.db["access"].get(aid)
+        if a is None:
+            raise ApiError(404, f"no existe el acceso #{aid}")
+        if "role" in data:
+            a["role"] = parse_role(data["role"])
+        if "name" in data:
+            a["name"] = (opt_str(data, "name", 40) or "").strip() or None
+        access_changed()
+        return json_response(_access_owner(a))
+
+
+@app.post("/api/invites", access="admin")
+def invite_create():
+    """Invitación personal: {name, role} → {..., token, url}. El token solo se muestra aquí."""
+    data = json_body()
+    name = (opt_str(data, "name", 40) or "").strip()
+    if not name:
+        raise ApiError(400, "pon el nombre de la persona a la que invitas")
+    role = parse_role(data.get("role"), "viewer")
+    secret = secrets.token_urlsafe(24)
+    with store.lock:
+        store.db["access_seq"] = aid = store.db.get("access_seq", 0) + 1
+        a = store.db["access"][str(aid)] = {
+            "id": aid, "hash": _hash(secret), "status": "approved", "code": "—",
+            "name": name, "ip": None, "ua": None, "created": now(), "ts": time.time(),
+            "decided": now(), "last_seen": None, "role": role, "kind": "invite",
+        }
+        access_changed()
+        d = _access_owner(a)
+    d.update(token=secret, url=f"{base_url()}/?k={secret}")
+    return json_response(d, 201)
+
+
+@app.delete("/api/access/<aid>", access="admin")
 def access_revoke(aid):
     with store.lock:
         if store.db["access"].pop(aid, None) is None:
@@ -1372,11 +1508,18 @@ def curl_delete(slug):
 @app.get("/", access="public")
 def index():
     k = request.args.get("k")
-    if k is not None:   # /?k=TOKEN → cookie y redirección (el token sale de la barra de direcciones)
+    if k is not None:   # /?k=TOKEN|INVITACIÓN → cookie y redirección (sale de la barra de direcciones)
         resp = redirect("/")
         if TOKEN and token_ok(k):
             resp.cookies.append(f"relay_token={TOKEN}; Max-Age={COOKIE_AGE}; Path=/; "
                                 "HttpOnly; SameSite=Strict")
+        else:
+            with store.lock:
+                a = find_access(k)
+                ok = bool(a and a["status"] == "approved" and a.get("kind") == "invite")
+            if ok:
+                resp.cookies.append(f"relay_view={k}; Max-Age={COOKIE_AGE}; Path=/; "
+                                    "HttpOnly; SameSite=Strict")
         return resp
     return _page()
 
@@ -1403,7 +1546,7 @@ if __name__ == "__main__":
     print(f"   local:   http://localhost:{PORT}{q}")
     if ip:
         print(f"   red:     http://{ip}:{PORT}{q}")
-    print(f"   ver:     http://{ip or 'localhost'}:{PORT}/ver   (solo lectura: con token o pidiendo acceso)")
+    print(f"   ver:     http://{ip or 'localhost'}:{PORT}/ver   (siempre solo lectura, para cualquier rol)")
     if TOKEN:
         print(f"   token:   {TOKEN}   (en {os.path.basename(TOKEN_FILE)}; bórralo para generar otro)")
         print(f"   curl:    curl -H 'X-Token: {TOKEN}' http://{ip or 'localhost'}:{PORT}/p")

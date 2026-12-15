@@ -31,18 +31,21 @@ Cada canal se trabaja en tres pasos: **1 · Comando**, **2 · Ejecutar en otra P
 </tr>
 <tr>
 <td><img src="docs/img/fallo.png" alt="Una ejecución que falló, con su código de error"/></td>
-<td><img src="docs/img/acceso.png" alt="Pantalla de acceso: token o solicitud de solo lectura"/></td>
+<td><img src="docs/img/personas.png" alt="Panel Personas: aprobar con un rol, invitar y cambiar roles"/></td>
 </tr>
 <tr>
 <td><b>Errores a la vista.</b> Punto rojo en la lista, código de salida y el mensaje completo.</td>
-<td><b>Acceso.</b> Entra con el token o pide acceso de solo lectura; tú lo apruebas.</td>
+<td><b>Personas.</b> Apruebas solicitudes eligiendo el rol (lector, editor o admin), invitas con un enlace y cambias roles.</td>
+</tr>
+<tr>
+<td><img src="docs/img/acceso.png" alt="Pantalla de entrada: pedir acceso o usar un token"/></td>
+<td><p align="center"><img src="docs/img/movil.png" alt="Relay en el móvil" width="220"/></p></td>
+</tr>
+<tr>
+<td><b>Entrar.</b> Quien no tiene acceso lo pide con su nombre; si le diste una invitación o un token, lo pega.</td>
+<td><b>Móvil.</b> La misma web, adaptada a pantallas pequeñas.</td>
 </tr>
 </table>
-
-<p align="center">
-<img src="docs/img/movil.png" alt="Relay en el móvil" width="300"/><br/>
-<sub>También funciona en el móvil.</sub>
-</p>
 
 <sub>Capturas con datos de ejemplo; se regeneran con <code>python3 docs/capturas.py</code>
 (necesita Chromium).</sub>
@@ -117,39 +120,63 @@ relay serve                 # = python3 ~/WS/bin/relay/app.py   (sin dependencia
 🚀  Relay
    local:   http://localhost:5000/?k=TOKEN
    red:     http://192.168.x.y:5000/?k=TOKEN
-   ver:     http://192.168.x.y:5000/ver   (solo lectura: con token o pidiendo acceso)
+   ver:     http://192.168.x.y:5000/ver   (siempre solo lectura, para cualquier rol)
    token:   TOKEN   (en .relay-token; bórralo para generar otro)
 ```
 
 Abre la URL con `?k=TOKEN` una vez: el navegador guarda una cookie y el token desaparece
 de la barra de direcciones. El token es **estable** (se guarda en `.relay-token`).
 
-## Acceso: token o solicitud aprobada
+## Acceso: personas y roles
 
-Hay dos maneras de autenticarse:
+Relay usa **roles**, como GitHub o Google Docs. Cada persona tiene uno, lo elige un admin
+y se puede cambiar o quitar cuando quieras:
 
-| Cómo | Qué permite |
+| Rol | Qué puede hacer |
 |---|---|
-| **Token** (`?k=TOKEN`, cabecera `X-Token` o la cookie de la web) | Todo: ver, editar, borrar, aprobar accesos |
-| **Solicitud de acceso** aprobada por ti | **Solo lectura**: ver canales, historial y salidas, copiar oneliners |
+| 👁 **Lector** | Ver canales, comandos, historial y salidas; copiar los oneliners |
+| ✏️ **Editor** | Lo anterior y además crear, editar y borrar comandos, salidas y claves de canal |
+| 🛡 **Admin** | Lo anterior y además aprobar solicitudes, invitar, cambiar roles y quitar accesos |
 
-Quien abre la web sin token ve la pantalla de acceso. Ahí puede meter el token o pulsar
-**Solicitar acceso de solo lectura** (con un nombre opcional). Le aparece un código de 4
-caracteres y espera. Tú ves la solicitud con el mismo código:
+Hay **dos maneras de entrar**, y las dos acaban en un rol que decide un admin:
 
-- en tu web (barra lateral, **Accesos de solo lectura** → *Aceptar* / *Rechazar*);
-- en la consola del servidor (`🔔 Relay: solicitud de acceso #3 · código K7QM …`);
-- con `relay access` (`relay access ok 3`, `relay access no 3`).
+1. **Pedir acceso.** Quien abre la web sin acceso escribe su nombre y pulsa
+   **Pedir acceso**. Le aparece un código de 4 caracteres y espera. Tú lo ves con el
+   mismo código y eliges su rol al aceptar:
+   - en la web: botón **👥 Personas** de la barra superior (con un aviso del número de
+     personas esperando);
+   - en la consola del servidor (`🔔 Relay: solicitud de acceso #3 · código K7QM …`);
+   - con `relay access` (`relay access ok 3 editor`, `relay access no 3`).
 
-Al aceptarla, su página se recarga sola en solo lectura. El acceso queda en una cookie
-(`HttpOnly`, `SameSite=Strict`, 1 año) y lo puedes **revocar** cuando quieras (web o
-`relay access rm ID`). Las solicitudes sin decidir caducan en 1 hora (máx. 20 pendientes).
+   Al aceptarla, su página se abre sola con ese rol. Comprueba antes que el código
+   coincide con el que ve la otra persona.
+2. **Invitación personal.** En **👥 Personas → Invitar a alguien** (o
+   `relay invite Ana editor`) creas un enlace con un nombre y un rol. Quien lo abre entra
+   directamente. El enlace es personal y solo se muestra al crearlo; el token que lleva
+   también sirve en la cabecera `X-Token` (p. ej. para usar `relay` desde otra PC con
+   `RELAY_TOKEN`).
 
-`/ver` es la web siempre en solo lectura, también para ti (útil para enseñarla).
+El **token maestro** (`.relay-token`, se imprime al arrancar) es el admin inicial: con él
+entras la primera vez (`?k=TOKEN`) y siempre tendrás acceso aunque cambies otros roles.
+En la pantalla de entrada también se puede pegar un token o una invitación
+(*¿Te dieron un token o una invitación?*).
 
-Los **oneliners no llevan token**: los runners (`/r`, `/w`) y el envío de salidas
-(`POST /o/<canal>`) son públicos, así que las otras PCs no necesitan nada. Los oneliners
-antiguos con `?k=TOKEN` siguen funcionando.
+Los accesos se guardan en una cookie (`HttpOnly`, `SameSite=Strict`, 1 año). Desde
+**👥 Personas** ves quién tiene acceso, por qué vía y cuándo entró por última vez; cambias
+su rol al momento o se lo quitas (**Quitar acceso** o `relay access rm ID`). Las
+solicitudes sin decidir caducan en 1 hora (máx. 20 pendientes).
+
+`/ver` es la web siempre en solo lectura, también para un admin (útil para enseñarla).
+
+Los **oneliners no llevan el token**, sino la **clave de su canal** (`?c=CLAVE`): una
+cadena aleatoria de 72 bits que solo abre los runners (`/r`, `/w`) y el envío de salidas
+(`POST /o/<canal>`) de ese canal. Las otras PCs no necesitan nada más: copias y pegas.
+Sin la clave, o con una incorrecta, el servidor responde **404 «no existe»**, igual que con
+un canal que no existe, así que adivinar nombres o rastrear rutas no sirve ni para saber
+si el canal existe. La clave se cambia en la web (*Ejecutar en otra PC → Cambiar clave*) o
+con `POST /api/pastes/<id>/key`; los oneliners ya pegados dejan de funcionar (los watch
+avisan y terminan). El token sigue abriendo los runners, así que los oneliners antiguos
+con `?k=TOKEN` funcionan.
 
 Los datos (`pastes.json`) y el token viven junto a `app.py`, se lance desde donde se lance.
 
@@ -192,32 +219,33 @@ Pensada para usarse sin tutorial: cada canal se trabaja en **pasos numerados** (
 
 ## Oneliners
 
-Los genera la web. Su forma (con `IP` y `canal`; no llevan token):
+Los genera la web (y `relay oneliner`). Su forma, con `IP`, `canal` y su `CLAVE` (nunca el
+token):
 
 ```bash
 # bash / zsh (Linux, macOS, WSL, Git Bash)
-bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh?i=1')"   # interactivo
-bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh')"       # directo
-bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh')"       # watch
-bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh?direct=1')"   # watch directo (sin preguntar)
+bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh?c=CLAVE&i=1')"        # interactivo
+bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh?c=CLAVE')"            # directo
+bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh?c=CLAVE')"            # watch
+bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh?c=CLAVE&direct=1')"   # watch directo (sin preguntar)
 ```
 ```powershell
 # PowerShell 5.1 y 7+
-irm 'http://IP:5000/r/canal.ps1?i=1' | iex
-irm 'http://IP:5000/w/canal.ps1' | iex                   # watch
-irm 'http://IP:5000/w/canal.ps1?direct=1' | iex          # watch directo (sin preguntar)
+irm 'http://IP:5000/r/canal.ps1?c=CLAVE&i=1' | iex
+irm 'http://IP:5000/w/canal.ps1?c=CLAVE' | iex            # watch
+irm 'http://IP:5000/w/canal.ps1?c=CLAVE&direct=1' | iex   # watch directo (sin preguntar)
 ```
 ```bat
 :: cmd (Windows 10+ trae curl)
-curl -fsSo "%TEMP%\relay-canal.cmd" "http://IP:5000/r/canal.cmd?i=1" && "%TEMP%\relay-canal.cmd"
+curl -fsSo "%TEMP%\relay-canal.cmd" "http://IP:5000/r/canal.cmd?c=CLAVE&i=1" && "%TEMP%\relay-canal.cmd"
 ```
 
 Qué hace el script que se descarga:
 
 - Lleva el comando **incrustado**: lo que ves en modo interactivo es exactamente lo que
   se ejecuta, aunque cambies el canal mientras tanto.
-- Muestra la salida en pantalla y al terminar la envía a `/o/<canal>` con exit code,
-  host, usuario, shell, duración y revisión.
+- Muestra la salida en pantalla y al terminar la envía a `/o/<canal>` (con la misma
+  clave) junto con exit code, host, usuario, shell, duración y revisión.
 - bash: corre con `bash -c` (o `$RELAY_SHELL`). Ctrl+C durante el comando lo corta pero
   igualmente envía lo que hubo (exit 130).
 - PowerShell: corre en un scriptblock; captura todos los streams (errores incluidos).
@@ -230,6 +258,8 @@ Detalles:
 - `/r/<canal>` sin extensión usa la shell guardada del canal o, si está en *auto*,
   detecta PowerShell por el User-Agent (si no, bash).
 - `?rev=N` ejecuta una revisión concreta (actual o del historial).
+- La clave también puede ir en la cabecera `X-Relay-Key` en lugar de `?c=`.
+- Watch: si el canal se borra o su clave cambia, avisa y termina en vez de reintentar.
 
 ## API para terminal (`/p/<slug>`)
 
@@ -263,8 +293,10 @@ relay serve                                         # arranca el servidor
 relay ls                                            # canales
 echo 'uname -a' | relay run portatil --timeout 300  # escribe, espera, imprime; exit remoto
 relay oneliner portatil powershell watch            # oneliner para pegar en la otra PC
-relay access                                        # solicitudes de acceso de solo lectura
-relay access ok 3                                   # aceptar (no: rechazar · rm: revocar)
+relay access                                        # personas con acceso y solicitudes (admin)
+relay access ok 3 editor                            # aceptar con un rol (por defecto lector)
+relay access rol 3 admin                            # cambiar el rol (no: rechazar · rm: quitar)
+relay invite Ana editor                             # invitación personal: imprime su enlace
 ```
 
 Por defecto habla con `http://localhost:5000` y lee el token de `.relay-token`; desde otra
@@ -283,37 +315,41 @@ la enlaza en `~/.claude/skills/relay-remote`.
 
 | Método | Ruta | Acción |
 |---|---|---|
-| GET | `/api/config` | `{auth, role, can_write, lan_urls}` — `role`: `write`, `read` o `none` (público) |
+| GET | `/api/config` | `{auth, role, me, can_write, can_admin, lan_urls}` — `role`: `admin`, `editor`, `viewer` o `none` (público) |
 | GET | `/api/pastes` | Lista (sin historial) con `rev`, `last_run`… |
 | POST | `/api/pastes` | Crear `{title, lang, content, shell, slug?}` |
-| GET | `/api/pastes/<id>` | Uno, con historial |
+| GET | `/api/pastes/<id>` | Uno, con historial y su `key` (la lista no incluye claves) |
 | PUT | `/api/pastes/<id>` | Actualizar cualquier campo; `slug` lo renombra (409 si existe) |
 | DELETE | `/api/pastes/<id>` | Eliminar (con sus salidas) |
 | DELETE | `/api/pastes/<id>/history` | Purgar historial |
 | GET | `/api/pastes/<id>/runs?after=&wait=` | Salidas (long-poll ≤30 s) |
 | DELETE | `/api/pastes/<id>/runs` | Borrar salidas |
-| GET | `/api/pastes/<id>/oneliners` | Oneliners por shell y modo |
-| POST | `/api/access` | Pedir acceso de solo lectura `{name?}` → `{id, status, code}` + cookie (público) |
-| GET | `/api/access/me?wait=` | Estado de la solicitud propia: `pending`, `approved`, `denied`, `none` (público) |
-| GET | `/api/access?v=&wait=` | Solicitudes y accesos (token; long-poll ≤30 s si cambia `v`) |
-| POST | `/api/access/<id>/approve` · `/deny` | Aceptar / rechazar (token) |
-| DELETE | `/api/access/<id>` | Revocar (token) |
+| GET | `/api/pastes/<id>/oneliners` | Oneliners por shell y modo (llevan la clave del canal) |
+| POST | `/api/pastes/<id>/key` | Clave nueva: invalida los oneliners anteriores |
+| POST | `/api/access` | Pedir acceso `{name?}` → `{id, status, code}` + cookie (público) |
+| GET | `/api/access/me?wait=` | Estado de la solicitud propia: `pending`, `approved` (+`role`), `denied`, `none` (público) |
+| GET | `/api/access?v=&wait=` | Personas: solicitudes y accesos con `role` y `kind` (admin; long-poll ≤30 s si cambia `v`) |
+| POST | `/api/access/<id>/approve` · `/deny` | Aceptar `{role}` (por defecto `viewer`) / rechazar (admin) |
+| PUT | `/api/access/<id>` | Cambiar `{role?, name?}` (admin) |
+| DELETE | `/api/access/<id>` | Quitar el acceso (admin) |
+| POST | `/api/invites` | Invitación `{name, role}` → `{id, token, url, …}`; el token solo se devuelve aquí (admin) |
 
-Los GET piden token o acceso aprobado (salvo los marcados como públicos); el resto, el
-token (403 con un acceso de solo lectura). Los cuerpos JSON exigen
-`Content-Type: application/json`.
+Permisos: los GET piden rol **lector** o más (salvo los marcados como públicos); las
+escrituras de canales y salidas, **editor**; la gestión de personas, **admin** (401 sin
+acceso, 403 si el rol no alcanza). Roles: `viewer` (lector), `editor`, `admin`; la API y
+`relay` aceptan también `lector`. Los cuerpos JSON exigen `Content-Type: application/json`.
 
 ## Almacenamiento
 
 `pastes.json` (junto a `app.py`), escrito de forma atómica y bajo un lock:
 
 ```
-{ "pastes": { "<slug>": { id, title, lang, shell, content, rev, run_seq,
+{ "pastes": { "<slug>": { id, title, lang, shell, content, rev, run_seq, key,
                           created, updated, history: [{saved_at, content, rev}] } },
   "runs":   { "<slug>": [ {id, at, host, user, shell, ip, exit, duration, rev,
                            output, truncated} ] },
-  "access": { "<id>": { id, status, code, name, ip, ua, created, decided, last_seen,
-                        hash } } }       # hash = sha256 de la cookie, nunca la cookie
+  "access": { "<id>": { id, status, code, name, ip, ua, role, kind, created, decided,
+                        last_seen, hash } } }   # hash = sha256 de la cookie/invitación
 ```
 
 - Se guardan las últimas 10 ejecuciones por canal y los últimos 256 KB de cada salida.
@@ -326,19 +362,25 @@ token (403 con un acceso de solo lectura). Los cuerpos JSON exigen
 Relay sirve comandos que otras máquinas ejecutan: quien pueda escribir en un canal
 puede ejecutar código donde se use su oneliner.
 
-- Escribir requiere el **token**; ver, el token o un acceso que tú aprobaste. Las cookies
-  de la web son `HttpOnly` y `SameSite=Strict`, y la API JSON exige `application/json`:
-  una web maliciosa abierta en tu navegador no puede escribir en los canales (CSRF).
-- **Los runners son públicos** para que los oneliners no lleven token. Consecuencia:
-  quien conozca (o adivine) el nombre de un canal puede leer su comando actual con
-  `/r/<canal>.sh`, y cualquiera en la LAN puede enviar salidas falsas a `/o/<canal>`. Lo
-  que sigue protegido: la lista de canales, el historial, las salidas y toda escritura.
-  No pongas secretos en los comandos y usa nombres de canal poco obvios si te importa.
+- Cada persona entra con **su propio acceso y rol** (solicitud aprobada o invitación
+  personal): puedes ver quién es, bajarle el rol o quitárselo sin afectar a nadie más.
+  Da a cada uno el rol mínimo que necesite: **editor** ya puede ejecutar código en todas
+  las PCs con un oneliner pegado; **admin** además decide quién entra.
+- El token maestro es el admin inicial: guárdalo como una contraseña. Las cookies de la
+  web son `HttpOnly` y `SameSite=Strict`, y la API JSON exige `application/json`: una web
+  maliciosa abierta en tu navegador no puede escribir en los canales (CSRF).
+- **Los runners piden la clave del canal**, no el token: un oneliner filtrado solo
+  permite ejecutar *ese* canal (leer su comando actual y enviarle salidas), nunca escribir
+  comandos ni ver otros canales. Sin clave la respuesta es el mismo 404 que para un canal
+  inexistente, así que los escáneres de rutas y los nombres adivinados no obtienen nada.
+  Trata el oneliner como una contraseña; si se filtra, **Cambiar clave** en la web.
+- Los canales creados antes de existir las claves reciben una al arrancar el servidor:
+  sus oneliners viejos sin `?c=` dejan de funcionar; cópialos de nuevo desde la web.
 - Comprueba que el **código** de una solicitud coincide con el que ve la otra persona
   antes de aceptarla.
 - Todo va por HTTP en claro: protege contra otras webs y curiosos de la LAN, no contra
   alguien que capture el tráfico. Para regenerar el token, borra `.relay-token` y
-  reinicia; para echar a un lector, revoca su acceso.
+  reinicia; para echar a alguien, quítale el acceso en **👥 Personas**.
 - Prefiere los modos **interactivo** y **watch** (confirmación antes de ejecutar). El
   **watch directo** ejecuta en esa PC todo lo que se escriba en el canal mientras esté
   abierto: úsalo solo en canales que controles tú y ciérralo (Ctrl+C) al terminar.

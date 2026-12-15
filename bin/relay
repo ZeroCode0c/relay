@@ -16,8 +16,11 @@
 #   relay out  SLUG                          última salida
 #   relay runs SLUG                          historial de ejecuciones
 #   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct]
-#   relay access                             solicitudes de acceso de solo lectura
-#   relay access ok|no|rm ID                 aceptar / rechazar / revocar una
+#   relay access                             personas con acceso y solicitudes (admin)
+#   relay access ok ID [lector|editor|admin] aprobar con un rol (por defecto lector)
+#   relay access no|rm ID                    rechazar / revocar
+#   relay access rol ID lector|editor|admin  cambiar el rol de alguien
+#   relay invite NOMBRE [lector|editor|admin] invitación personal: imprime su enlace
 #
 # Códigos de salida: el exit remoto en run/wait; 124 = nadie ejecutó el oneliner a
 # tiempo; 2 = uso incorrecto; 3 = error HTTP/servidor.
@@ -150,19 +153,35 @@ sys.exit("relay: combinación no disponible") if not v else print(v)' "$tmp/body
         req GET /api/access; ok_or_die
         python3 -c 'import json,sys
 rs=json.load(open(sys.argv[1]))["requests"]
-if not rs: print("(sin solicitudes de acceso)"); sys.exit()
-print(f"{"#":<5} {"ESTADO":<10} {"CÓDIGO":<7} {"IP":<16} NOMBRE")
-for a in rs: print(f"{a["id"]:<5} {a["status"]:<10} {a["code"]:<7} {a["ip"] or "":<16} {a["name"] or ""}")' "$tmp/body" ;;
-      ok|approve|no|deny|rm|revoke)
+if not rs: print("(nadie más tiene acceso ni lo ha pedido)"); sys.exit()
+ROL={"viewer":"lector","editor":"editor","admin":"admin",None:"—"}
+EST={"pending":"pendiente","approved":"con acceso","denied":"rechazada"}
+print(f"{"#":<5} {"ESTADO":<11} {"ROL":<7} {"VÍA":<11} {"CÓDIGO":<7} {"IP":<16} NOMBRE")
+for a in rs: print(f"{a["id"]:<5} {EST.get(a["status"],a["status"]):<11} {ROL.get(a.get("role"),a.get("role")):<7} "
+                   f"{"invitación" if a.get("kind")=="invite" else "solicitud":<11} {a["code"]:<7} {a["ip"] or "":<16} {a["name"] or ""}")' "$tmp/body" ;;
+      ok|approve|no|deny|rm|revoke|rol|role)
         [[ "${2:-}" =~ ^[0-9]+$ ]] || die "uso: relay access $act ID"
+        role="${3:-lector}"
         case "$act" in
-          ok|approve) req POST "/api/access/$2/approve"; msg="aceptada: ya puede ver (solo lectura)" ;;
+          ok|approve) req POST "/api/access/$2/approve" -H 'Content-Type: application/json' \
+                        --data-binary "{\"role\":\"$role\"}"; msg="aceptada como $role" ;;
+          rol|role)   [ -n "${3:-}" ] || die "uso: relay access rol ID lector|editor|admin"
+                      req PUT "/api/access/$2" -H 'Content-Type: application/json' \
+                        --data-binary "{\"role\":\"$role\"}"; msg="ahora es $role" ;;
           no|deny)    req POST "/api/access/$2/deny";    msg="rechazada" ;;
           *)          req DELETE "/api/access/$2";       msg="revocada" ;;
         esac
-        ok_or_die; echo "✓ solicitud #$2 $msg" ;;
-      *) die "uso: relay access [ls | ok ID | no ID | rm ID]" ;;
+        ok_or_die; echo "✓ acceso #$2 $msg" ;;
+      *) die "uso: relay access [ls | ok ID [ROL] | no ID | rm ID | rol ID ROL]" ;;
     esac ;;
+  invite)
+    [ -n "${1:-}" ] || die "uso: relay invite NOMBRE [lector|editor|admin]"
+    body="$(python3 -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"role":sys.argv[2]}))' "$1" "${2:-lector}")"
+    req POST /api/invites -H 'Content-Type: application/json' --data-binary "$body"; ok_or_die
+    python3 -c 'import json,sys
+a=json.load(open(sys.argv[1]))
+print(f"✓ invitación #{a["id"]} para {a["name"]} ({a["role"]}). Enlace (solo se muestra ahora):")
+print(a["url"])' "$tmp/body" ;;
   -h|--help|help)
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' ;;
   *) die "subcomando desconocido: $sub (usa relay help)" ;;

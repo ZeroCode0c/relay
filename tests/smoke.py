@@ -135,10 +135,15 @@ def create(srv, slug, content="", **kw):
     return r.json()
 
 
+def key_of(srv, slug) -> str:
+    """Clave del canal (va en sus oneliners)."""
+    return http(srv, "GET", f"/api/pastes/{slug}").json()["key"]
+
+
 def runner_cmd(srv, slug, ext="sh", **params):
-    """URL del runner tal como la usan las otras PCs: sin token."""
-    q = "&".join(f"{k}={v}" for k, v in params.items())
-    return f"{srv.base}/r/{slug}.{ext}" + (f"?{q}" if q else "")
+    """URL del runner tal como la usan las otras PCs: sin token, con la clave del canal."""
+    q = "&".join(f"{k}={v}" for k, v in {"c": key_of(srv, slug), **params}.items())
+    return f"{srv.base}/r/{slug}.{ext}?{q}"
 
 
 def bash_run(srv, slug, timeout=30) -> subprocess.CompletedProcess:
@@ -151,7 +156,7 @@ class Watcher:
     """Oneliner watch de bash dentro de `script` (pseudo-TTY); responde 's' a cada prompt."""
 
     def __init__(self, srv, slug, direct=False):
-        url = f"{srv.base}/w/{slug}.sh" + ("?direct=1" if direct else "")
+        url = f"{srv.base}/w/{slug}.sh?c={key_of(srv, slug)}" + ("&direct=1" if direct else "")
         self.buf = b""
         self.answered = 0
         self.lock = threading.Lock()
@@ -239,16 +244,30 @@ def _cookie(r: Resp, name: str) -> str:
 
 def t2_auth(srv, tmp):
     """Dos maneras de autenticarse: token (todo) o solicitud aprobada (solo lectura).
-    Los runners y el envío de salidas son públicos."""
+    Los runners y el envío de salidas se abren con la clave del canal."""
     create(srv, "pub", "echo publico")
     # sin nada: solo lo público
     for path in ("/p", "/p/pub", "/api/pastes", "/api/pastes/pub", "/api/pastes/pub/runs",
                  "/api/pastes/pub/oneliners", "/o/pub", "/o/pub/list", "/api/access"):
         eq(http(srv, "GET", path, auth=False).status, 401, f"sin auth {path}")
-    for path in ("/", "/ver", "/r/pub.sh", "/w/pub.sh", "/api/config", "/api/access/me"):
+    for path in ("/", "/ver", "/api/config", "/api/access/me"):
         eq(http(srv, "GET", path, auth=False).status, 200, f"público {path}")
+    # runners: sin clave (o con una mala) responden igual que un canal inexistente
+    key = key_of(srv, "pub")
+    ok(len(key) >= 12, "clave de canal")
+    ok(key not in http(srv, "GET", "/api/pastes").text, "la lista de canales no lleva claves")
+    nada = http(srv, "GET", "/r/no-existe.sh", auth=False)
+    eq(nada.status, 404, "runner de canal inexistente")
+    for path in ("/r/pub.sh", "/r/pub.sh?c=clave-mala", "/w/pub.sh", "/r/pub.ps1?i=1", f"/r/pub.sh?c={key}x"):
+        r = http(srv, "GET", path, auth=False)
+        eq(r.status, 404, f"sin clave {path}")
+        eq(r.text.replace("pub", "no-existe"), nada.text, f"{path}: indistinguible de «no existe»")
+    for path in (f"/r/pub.sh?c={key}", f"/w/pub.sh?c={key}", f"/w/pub.ps1?c={key}&direct=1"):
+        eq(http(srv, "GET", path, auth=False).status, 200, f"con clave {path}")
+    eq(http(srv, "GET", "/r/pub.sh", headers={"X-Relay-Key": key}, auth=False).status, 200, "clave por cabecera")
+    ok("echo publico" not in http(srv, "GET", "/r/pub.sh", auth=False).text, "sin clave no se ve el comando")
     eq(http(srv, "GET", "/api/config", auth=False).json()["role"], "none", "role sin auth")
-    eq(http(srv, "GET", "/api/config").json()["role"], "write", "role con token")
+    eq(http(srv, "GET", "/api/config").json()["role"], "admin", "token maestro = admin")
     eq(http(srv, "GET", "/api/access/me", auth=False).json()["status"], "none", "me sin cookie")
     r = http(srv, "GET", "/api/pastes", auth=False)
     ok("error" in r.json(), "error JSON en /api/")
@@ -262,8 +281,11 @@ def t2_auth(srv, tmp):
               ("POST", "/api/access/1/approve", None), ("DELETE", "/api/access/1", None)]
     for method, path, body in writes:
         eq(http(srv, method, path, body, auth=False).status, 401, f"sin token {method} {path}")
-    # los runners envían la salida sin token
-    eq(http(srv, "POST", "/o/pub?rev=1", "salida sin token", auth=False).status, 200, "POST /o público")
+    # los runners envían la salida sin token, con la clave
+    eq(http(srv, "POST", "/o/pub?rev=1", "falsa", auth=False).status, 404, "POST /o sin clave")
+    eq(http(srv, "POST", "/o/pub?rev=1&c=mala", "falsa", auth=False).status, 404, "POST /o clave mala")
+    eq(http(srv, "POST", f"/o/pub?rev=1&c={key}", "salida sin token", auth=False).status, 200, "POST /o con clave")
+    eq(len(http(srv, "GET", "/api/pastes/pub/runs").json()["runs"]), 1, "solo cuenta la salida con clave")
     eq(http(srv, "GET", "/o/pub").text, "salida sin token", "GET /o con token")
 
     # ── solicitud de acceso → aprobada → solo lectura ──
@@ -304,13 +326,58 @@ def t2_auth(srv, tmp):
         t.join(15)
     eq(got["me"].json()["status"], "approved", "long-poll del solicitante")
     ok(got["own"].json()["v"] != lst["v"], "long-poll del dueño")
-    # con acceso aprobado: lee todo, no escribe nada
-    eq(http(srv, "GET", "/api/config", headers=viewer).json()["role"], "read", "role read")
+    # aprobado sin rol explícito → lector: lee todo, no escribe nada
+    eq(http(srv, "GET", "/api/access/me", headers=viewer).json().get("role"), "viewer", "me: rol lector")
+    cfg = http(srv, "GET", "/api/config", headers=viewer).json()
+    eq((cfg["role"], cfg["can_write"], cfg["can_admin"], cfg["me"]["name"]),
+       ("viewer", False, False, "portátil de Ana"), "config del lector")
     for path in ("/p", "/p/pub", "/api/pastes", "/api/pastes/pub/runs", "/o/pub", "/api/pastes/pub/oneliners"):
         eq(http(srv, "GET", path, headers=viewer).status, 200, f"lector {path}")
     for method, path, body in writes:
         eq(http(srv, method, path, body, headers=viewer).status, 403, f"lector no escribe {method} {path}")
     eq(http(srv, "GET", "/api/access", headers=viewer).status, 403, "lector no ve las solicitudes")
+    # editor: escribe comandos, no gestiona personas
+    p = subprocess.run([relay, "access", "rol", str(req["id"]), "editor"], capture_output=True, env=env, timeout=10)
+    eq(p.returncode, 0, f"relay access rol: {p.stderr!r}")
+    eq(http(srv, "GET", "/api/config", headers=viewer).json()["role"], "editor", "ahora editor")
+    eq(http(srv, "POST", "/p/pub", "echo editado", headers=viewer).status, 200, "editor escribe")
+    eq(http(srv, "PUT", "/api/pastes/pub", {"title": "t2"}, headers=viewer).status, 200, "editor edita")
+    for method, path in (("GET", "/api/access"), ("POST", f"/api/access/{req['id']}/approve"),
+                         ("DELETE", f"/api/access/{req['id']}"), ("PUT", f"/api/access/{req['id']}")):
+        eq(http(srv, method, path, {"role": "admin"} if method == "PUT" else None, headers=viewer).status,
+           403, f"editor no gestiona {method} {path}")
+    eq(http(srv, "POST", "/api/invites", {"name": "x"}, headers=viewer).status, 403, "editor no invita")
+    # admin por rol
+    eq(http(srv, "PUT", f"/api/access/{req['id']}", {"role": "admin"}).json()["role"], "admin", "PUT rol admin")
+    eq(http(srv, "GET", "/api/access", headers=viewer).status, 200, "admin ve las solicitudes")
+    eq(http(srv, "PUT", f"/api/access/{req['id']}", {"role": "jefe"}).status, 400, "rol inválido")
+    eq(http(srv, "PUT", f"/api/access/{req['id']}", {"role": "lector"}).json()["role"], "viewer", "alias «lector»")
+
+    # ── invitaciones personales ──
+    eq(http(srv, "POST", "/api/invites", {"name": "Luis", "role": "editor"}, auth=False).status, 401, "invitar sin token")
+    eq(http(srv, "POST", "/api/invites", {"role": "editor"}).status, 400, "invitación sin nombre")
+    inv = http(srv, "POST", "/api/invites", {"name": "Luis", "role": "editor"})
+    eq(inv.status, 201, "crear invitación")
+    inv = inv.json()
+    ok(inv["url"].endswith("/?k=" + inv["token"]) and inv["kind"] == "invite", "enlace de invitación")
+    luis = {"X-Token": inv["token"]}
+    cfg = http(srv, "GET", "/api/config", headers=luis, auth=False).json()
+    eq((cfg["role"], cfg["me"]["name"]), ("editor", "Luis"), "invitación por X-Token")
+    eq(http(srv, "POST", "/p/pub", "echo luis", headers=luis, auth=False).status, 200, "invitado editor escribe")
+    eq(http(srv, "GET", "/api/access", headers=luis, auth=False).status, 403, "invitado editor no gestiona")
+    ok(inv["token"] not in http(srv, "GET", "/api/access").text, "la lista no expone tokens de invitación")
+    r = http(srv, "GET", f"/?k={inv['token']}", auth=False)
+    eq(r.status, 302, "abrir enlace de invitación")
+    ck = {"Cookie": _cookie(r, "relay_view")}
+    eq(http(srv, "GET", "/api/config", headers=ck, auth=False).json()["role"], "editor", "invitación → cookie")
+    p = subprocess.run([relay, "invite", "Marta"], capture_output=True, env=env, timeout=10)
+    ok(p.returncode == 0 and b"/?k=" in p.stdout, f"relay invite: {p.stdout!r}")
+    marta = p.stdout.decode().strip().splitlines()[-1].split("?k=")[1]
+    eq(http(srv, "GET", "/api/config", headers={"X-Token": marta}, auth=False).json()["role"], "viewer", "relay invite: lector")
+    eq(http(srv, "DELETE", f"/api/access/{inv['id']}").status, 200, "revocar invitación")
+    eq(http(srv, "GET", "/p", headers=luis, auth=False).status, 401, "invitación revocada (X-Token)")
+    eq(http(srv, "GET", "/p", headers=ck, auth=False).status, 401, "invitación revocada (cookie)")
+    eq(http(srv, "GET", f"/?k={inv['token']}", auth=False).headers.get("Set-Cookie"), None, "enlace revocado no da cookie")
     eq(http(srv, "GET", "/p", headers={"Cookie": "relay_view=inventada"}).status, 401, "cookie inventada")
     # revocar
     eq(http(srv, "DELETE", f"/api/access/{req['id']}").status, 200, "revocar")
@@ -321,6 +388,12 @@ def t2_auth(srv, tmp):
     v2, id2 = {"Cookie": _cookie(r, "relay_view")}, r.json()["id"]
     p = subprocess.run([relay, "access", "no", str(id2)], capture_output=True, env=env, timeout=10)
     eq(p.returncode, 0, "relay access no")
+    # aprobar eligiendo rol (web: {"role": ...}; terminal: relay access ok ID editor)
+    r3 = http(srv, "POST", "/api/access", {"name": "tablet"}, auth=False)
+    eq(http(srv, "POST", f"/api/access/{r3.json()['id']}/approve", {"role": "editor"}).json()["role"],
+       "editor", "aprobar como editor")
+    eq(http(srv, "GET", "/api/config", headers={"Cookie": _cookie(r3, "relay_view")}).json()["role"],
+       "editor", "aprobado como editor")
     eq(http(srv, "GET", "/api/access/me", headers=v2).json()["status"], "denied", "rechazada")
     eq(http(srv, "GET", "/p", headers=v2).status, 401, "rechazada no ve")
     # tope de pendientes
@@ -444,10 +517,11 @@ def t7_concurrencia(srv, tmp):
 
 def t8_runners(srv, tmp):
     create(srv, "run", "echo hola ñ\necho adiós")
+    key = key_of(srv, "run")
     for ext, shell in (("sh", "bash"), ("ps1", "powershell"), ("cmd", "cmd")):
         r = http(srv, "GET", f"/r/run.{ext}")
         eq((r.status, r.headers["X-Rev"], r.headers["X-Shell"]), (200, "1", shell), ext)
-        ok("/o/run?rev=1" in r.text, f"{ext}: URL de salida")
+        ok(f"/o/run?rev=1&c={key}" in r.text, f"{ext}: URL de salida con la clave")
         ok(TOKEN not in r.text, f"{ext}: el runner no debe llevar el token")
         ok(f"{HOST}:{srv.port}" in r.text, f"{ext}: base URL")
     ps = http(srv, "GET", "/r/run.ps1").body
@@ -469,22 +543,34 @@ def t8_runners(srv, tmp):
     eq(http(srv, "GET", "/w/run.cmd").status, 400, "watch cmd")
     for ext in ("sh", "ps1"):
         r = http(srv, "GET", f"/w/run.{ext}")
-        ok(r.status == 200 and f"/r/run.{ext}?i=1" in r.text and TOKEN not in r.text, f"watch {ext}")
+        ok(r.status == 200 and f"/r/run.{ext}?c={key}&i=1" in r.text and TOKEN not in r.text, f"watch {ext}")
         r = http(srv, "GET", f"/w/run.{ext}?direct=1")
-        ok(r.status == 200 and f"/r/run.{ext}?i=0" in r.text and "directo" in r.text, f"watch directo {ext}")
+        ok(r.status == 200 and f"/r/run.{ext}?c={key}&i=0" in r.text and "directo" in r.text, f"watch directo {ext}")
     r = http(srv, "GET", "/r/run.sh?i=0")
     ok("Ejecutar?" not in r.text, "runner con i=0 no pregunta")
     # oneliners
     o = http(srv, "GET", "/api/pastes/run/oneliners").json()
     ok(o["bash"]["direct"].startswith("bash -c") and o["cmd"]["watch"] is None, "oneliners")
     ok(TOKEN not in json.dumps(o), "los oneliners no deben llevar el token")
-    eq(o["bash"]["direct"], f"bash -c \"$(curl -fsS '{srv.base}/r/run.sh')\"", "oneliner bash")
-    eq(o["bash"]["watch_direct"], f"bash -c \"$(curl -fsS '{srv.base}/w/run.sh?direct=1')\"",
+    eq(o["bash"]["direct"], f"bash -c \"$(curl -fsS '{srv.base}/r/run.sh?c={key}')\"", "oneliner bash")
+    eq(o["bash"]["watch_direct"], f"bash -c \"$(curl -fsS '{srv.base}/w/run.sh?c={key}&direct=1')\"",
        "oneliner watch directo")
-    ok(o["powershell"]["watch_direct"].endswith("/w/run.ps1?direct=1' | iex") and
+    ok(all(key in v for sh in o.values() for v in sh.values() if v), "todos los oneliners llevan la clave")
+    ok(o["powershell"]["watch_direct"].endswith(f"/w/run.ps1?c={key}&direct=1' | iex") and
        o["cmd"]["watch_direct"] is None, "watch directo ps/cmd")
     # oneliners antiguos (con ?k=TOKEN) siguen funcionando
     eq(http(srv, "GET", f"/r/run.sh?k={TOKEN}", auth=False).status, 200, "oneliner antiguo")
+    # cambiar la clave invalida los oneliners anteriores
+    eq(http(srv, "POST", "/api/pastes/run/key", auth=False).status, 401, "cambiar clave sin token")
+    nueva = http(srv, "POST", "/api/pastes/run/key").json()["key"]
+    ok(nueva != key, "clave nueva")
+    eq(http(srv, "GET", f"/r/run.sh?c={key}", auth=False).status, 404, "clave vieja rechazada")
+    eq(http(srv, "GET", f"/r/run.sh?c={nueva}", auth=False).status, 200, "clave nueva aceptada")
+    ok(nueva in http(srv, "GET", "/api/pastes/run/oneliners").text, "oneliners con la clave nueva")
+    # renombrar el canal conserva la clave
+    eq(http(srv, "PUT", "/api/pastes/run", {"slug": "run2"}).status, 200, "renombrar")
+    eq(http(srv, "GET", f"/r/run2.sh?c={nueva}", auth=False).status, 200, "clave tras renombrar")
+    eq(http(srv, "PUT", "/api/pastes/run2", {"slug": "run"}).status, 200, "renombrar de vuelta")
 
 
 def t9_longpoll(srv, tmp):
@@ -564,6 +650,18 @@ def t11_t12_watch_y_relay_run(srv, tmp):
                            capture_output=True, env=env, timeout=40)
         eq(p.returncode, 7, "relay run con watch directo")
         ok(w.answered == 0 and "¿Ejecutar?".encode() not in w.buf, "watch directo no debe preguntar")
+    finally:
+        w.stop()
+    # al cambiar la clave, el watch avisa y termina (no se queda reintentando en silencio)
+    create(srv, "wk", "echo antes")
+    w = Watcher(srv, "wk", direct=True)
+    try:
+        wait_runs(srv, "wk", 1)
+        http(srv, "POST", "/api/pastes/wk/key")
+        http(srv, "POST", "/p/wk", "echo despues")
+        w.wait_for("su clave cambió".encode(), 15)
+        w.proc.wait(timeout=10)
+        eq(len(http(srv, "GET", "/api/pastes/wk/runs").json()["runs"]), 1, "clave cambiada: no ejecuta más")
     finally:
         w.stop()
     p = subprocess.run([relay, "run", "w", "--timeout", "2"], input=b"echo nadie\n",
@@ -706,18 +804,34 @@ def t14_web(srv, tmp):
     create(srv, "web", "echo desde-la-web")
     bash_run(srv, "web")
     code = http(srv, "POST", "/api/access", {"name": "visita-web"}, auth=False).json()["code"]
-    loaded = "document.querySelector('.run-item') && document.querySelector('#access .access-item')"
+    loaded = "document.querySelector('.run-item') && document.querySelector('#access-pending .access-item')"
     owner = Chrome(exe, tempfile.mkdtemp(dir=tmp))
     try:
         # dueño (token → cookie): web editable + panel de accesos
         dom = owner.open(f"{srv.base}/?k={TOKEN}", loaded)
         eq(owner.errors(), [], "errores de consola (dueño)")
         eq(owner.eval("document.getElementById('code').value"), "echo desde-la-web", "contenido en el editor")
-        for needle in ("Salidas (1)", "Copiar oneliner", "/r/web.sh?i=1'", "Limpiar salidas",
-                       "Accesos de solo lectura", code, "visita-web", "Aceptar"):
+        for needle in ("Salidas (1)", "Copiar oneliner", f"/r/web.sh?c={key_of(srv, 'web')}&amp;i=1'",
+                       "clave secreta de este canal", "Cambiar clave", "Limpiar salidas",
+                       "Personas con acceso", "Esperando aprobación (", code, "visita-web", "Aceptar",
+                       "Crear invitación", "🛡 Admin"):
             ok(needle in dom, f"la página no muestra {needle!r}")
-        ok('class="ro-badge"' not in dom and owner.eval("!document.body.classList.contains('ro')"),
+        ok(owner.eval("!document.querySelector('.ro-badge') && !document.body.classList.contains('ro')"),
            "con token no debe estar en solo lectura")
+        ok(owner.eval("!document.getElementById('btn-people').hidden"), "el admin ve el botón Personas")
+        ok(int(owner.eval("document.getElementById('people-badge').textContent")) >= 1, "aviso de pendientes")
+        # invitar desde el panel
+        owner.eval("document.getElementById('btn-people').click();"
+                   "document.getElementById('inv-name').value='Invitada';"
+                   "document.getElementById('inv-role').value='editor';"
+                   "document.getElementById('invite-form').requestSubmit()")
+        deadline = time.time() + 10
+        while not owner.eval("!!document.querySelector('.invite-box')") and time.time() < deadline:
+            time.sleep(0.2)
+        ok("/?k=" in owner.eval("document.querySelector('.invite-box pre').textContent"), "enlace de invitación en la web")
+        ok(any(a["name"] == "Invitada" and a["role"] == "editor" for a in http(srv, "GET", "/api/access").json()["requests"]),
+           "invitación creada desde la web")
+        owner.eval("document.getElementById('people').close()")
         owner.screenshot(os.path.join(tmp, "web.png"))
         ok(os.path.getsize(os.path.join(tmp, "web.png")) > 10000, "captura vacía")
         # /ver con la cookie del dueño: solo lectura
@@ -726,18 +840,17 @@ def t14_web(srv, tmp):
         ok(owner.eval("document.body.classList.contains('ro') && document.getElementById('code').readOnly"
                       " && getComputedStyle(document.getElementById('btn-save')).display === 'none'"),
            "/ver: no está en solo lectura")
-        ok("Accesos de solo lectura" not in dom.split("<body", 1)[1] or
-           owner.eval("document.getElementById('access').hidden"), "/ver no muestra el panel de accesos")
+        ok(owner.eval("document.getElementById('btn-people').hidden"), "/ver no muestra el panel Personas")
     finally:
         owner.close()
     # visitante: pantalla de acceso → solicita → el dueño aprueba → solo lectura
     guest = Chrome(exe, tempfile.mkdtemp(dir=tmp))
     try:
         dom = guest.open(f"{srv.base}/", "document.querySelector('.login-card')")
-        ok("Solicitar acceso de solo lectura" in dom and 'type="password"' in dom, "pantalla de acceso")
+        ok("Pedir acceso" in dom and "Entrar a Relay" in dom and 'type="password"' in dom, "pantalla de acceso")
         ok(not guest.eval("document.querySelector('.run-item')"), "sin acceso no se ve nada")
-        guest.eval("document.querySelector('.login-card input[maxlength]').value = 'invitado-web';"
-                   "document.querySelectorAll('.login-card form')[1].requestSubmit()")
+        guest.eval("document.getElementById('req-name').value = 'invitado-web';"
+                   "document.getElementById('req-form').requestSubmit()")
         deadline = time.time() + 10
         while not guest.eval("!!document.querySelector('.access-code')") and time.time() < deadline:
             time.sleep(0.2)

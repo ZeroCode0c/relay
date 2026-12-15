@@ -55,13 +55,18 @@ def seed(srv):
     for p in s.http(srv, "GET", "/api/pastes").json():           # quita el canal de bienvenida
         s.http(srv, "DELETE", "/api/pastes/" + p["id"])
     for slug, title, shell, content, runs in reversed(CANALES):
-        s.http(srv, "POST", "/api/pastes", {"slug": slug, "title": title, "content": content,
-                                            "shell": shell, "lang": "powershell" if shell == "powershell" else "bash"})
+        key = s.http(srv, "POST", "/api/pastes", {"slug": slug, "title": title, "content": content,
+                     "shell": shell, "lang": "powershell" if shell == "powershell" else "bash"}).json()["key"]
         for host, user, code, dur, out in runs:
-            s.http(srv, "POST", f"/o/{slug}?rev=1", out, auth=False,
+            s.http(srv, "POST", f"/o/{slug}?rev=1&c={key}", out, auth=False,
                    headers={"Content-Type": "text/plain; charset=utf-8", "X-Exit": str(code),
                             "X-Host": host, "X-User": user, "X-Shell": shell, "X-Duration": str(dur)})
         time.sleep(0.05)
+    # personas: una con acceso por invitación, otra aprobada como lectora y una esperando
+    s.http(srv, "POST", "/api/invites", {"name": "Ana", "role": "editor"})
+    r = s.http(srv, "POST", "/api/access", {"name": "Tablet de la cocina"}, auth=False)
+    s.http(srv, "POST", f"/api/access/{r.json()['id']}/approve", {"role": "viewer"})
+    s.http(srv, "POST", "/api/access", {"name": "Portátil de Luis"}, auth=False)
 
 
 def shot(c, name, js=None, wait=0.5):
@@ -96,6 +101,11 @@ def main():
             shot(c, "salidas.png", tab(2))
             shot(c, "comando.png", pick("Servicios activos") + ";" + tab(0), wait=0.8)
             shot(c, "fallo.png", pick("Copia de seguridad") + ";" + tab(2), wait=0.8)
+            shot(c, "personas.png", "document.getElementById('btn-people').click();"
+                 "[...document.querySelectorAll('.access-item small')].forEach(e => "
+                 "e.textContent = e.textContent.replace(/\\d+\\.\\d+\\.\\d+\\.\\d+/, '192.168.1.23'));"
+                 "document.getElementById('inv-name').value = 'Marta';", wait=0.6)
+            c.eval("document.getElementById('people').close()")
             c.send("Emulation.setDeviceMetricsOverride", session=True,
                    width=390, height=844, deviceScaleFactor=2, mobile=True)
             shot(c, "movil.png", pick("Espacio en disco") + ";" + tab(1), wait=0.8)

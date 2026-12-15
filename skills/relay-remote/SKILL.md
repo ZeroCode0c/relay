@@ -93,11 +93,17 @@ Otros subcomandos: `relay out SLUG` (última salida), `relay runs SLUG` (histori
 - **No exfiltres secretos.** No leas ni muestres claves, tokens, contraseñas o archivos
   privados salvo que el usuario lo pida para algo concreto. Todo lo que ejecutas y su
   salida queda guardado en el servidor.
-- **Accesos: nunca los decidas tú.** `relay access` lista las solicitudes de acceso de
-  solo lectura a la web; aceptar, rechazar o revocar (`relay access ok|no|rm ID`) es
-  decisión del usuario: hazlo solo si te lo pide para una solicitud concreta (y que haya
-  comprobado el código).
-- **Los oneliners no llevan token**: puedes dárselos al usuario tal cual.
+- **Accesos: nunca los decidas tú.** `relay access` lista las personas y solicitudes con su
+  rol (lector, editor, admin). Aceptar (`relay access ok ID ROL`), rechazar, cambiar el rol
+  (`relay access rol ID ROL`), quitar (`relay access rm ID`) o invitar
+  (`relay invite NOMBRE ROL`) es decisión del usuario: hazlo solo si te lo pide para una
+  persona concreta, con el rol que diga (y que haya comprobado el código). Ante la duda,
+  el rol mínimo: lector.
+- **Los oneliners no llevan el token**, sino la clave de su canal (`?c=…`): dáselos al
+  usuario tal cual (cópialos de `relay oneliner`, nunca los construyas a mano) y no los
+  publiques en sitios ajenos: quien tenga uno puede ejecutar ese canal. Si un watch dice
+  «ya no existe o su clave cambió», el canal se borró o se cambió la clave: entrega el
+  oneliner nuevo. Un 404 de `/r` sin clave no significa que el canal no exista.
 - **Específico de shell:**
   - bash: el comando corre con `bash -c`; `exit N` está bien.
   - PowerShell: corre dentro de un scriptblock. **No uses `exit`** (puede cerrar la
