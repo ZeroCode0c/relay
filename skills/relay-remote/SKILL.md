@@ -33,7 +33,8 @@ arrancarlo con `relay serve` (en segundo plano) y hazlo solo si el usuario acept
    relay oneliner agente-portatil bash watch        # o: powershell watch
    ```
    Pide al usuario que pegue ese oneliner en la máquina destino. El modo **watch** se queda
-   esperando nuevas versiones y **pide confirmación (s/N) antes de cada comando**; así el
+   esperando nuevas versiones y **pide confirmación antes de cada comando** (`[y/N]` en
+   inglés, `[s/N]` en español: el idioma lo fija `RELAY_LANG` del servidor); así el
    humano revisa todo lo que ejecutas. Para cmd no hay watch: usa `relay oneliner SLUG cmd
    interactive` y el usuario lo relanza (↑ Enter) cada vez, o mejor PowerShell.
 3. **Ejecuta y espera la salida:**

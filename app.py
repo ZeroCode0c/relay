@@ -86,6 +86,78 @@ ROLE_ALIAS      = {"lector": "viewer", "viewer": "viewer", "read": "viewer",
                    "editor": "editor", "write": "editor", "admin": "admin"}
 
 SHELLS   = ("auto", "bash", "powershell", "cmd")
+
+
+# ── Idiomas (i18n/<código>.json: clave → texto; el inglés es la base) ────────
+
+I18N_DIR = os.path.join(BASE_DIR, "i18n")
+
+
+def _load_catalogs() -> dict:
+    cats = {}
+    for f in sorted(os.listdir(I18N_DIR)):
+        if f.endswith(".json"):
+            with open(os.path.join(I18N_DIR, f), encoding="utf-8") as fh:
+                cats[f[:-5]] = json.load(fh)
+    if "en" not in cats:
+        raise SystemExit("falta i18n/en.json (catálogo base)")
+    return cats
+
+
+CATALOGS = _load_catalogs()
+
+
+def match_lang(tag) -> str | None:
+    """'es-MX', 'es_ES.UTF-8', 'ES' → 'es' si hay catálogo; si no, None."""
+    if not tag or not isinstance(tag, str):
+        return None
+    t = tag.split(".")[0].replace("_", "-").strip().lower()
+    for cand in (t, t.split("-")[0]):
+        if cand in CATALOGS:
+            return cand
+    return None
+
+
+def _env_lang() -> str:
+    for k in ("RELAY_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        m = match_lang(os.environ.get(k))
+        if m:
+            return m
+    return "en"
+
+
+DEFAULT_LANG = _env_lang()      # consola, canal de bienvenida y peticiones sin idioma
+
+
+def req_lang() -> str:
+    """Idioma de la petición: ?l=, cabecera X-Relay-Lang, Accept-Language o el del servidor."""
+    if getattr(_RequestProxy._local, "req", None) is None:
+        return DEFAULT_LANG
+    for cand in (request.args.get("l"), request.headers.get("X-Relay-Lang")):
+        m = match_lang(cand)
+        if m:
+            return m
+    for part in (request.headers.get("Accept-Language") or "").split(","):
+        m = match_lang(part.split(";")[0])
+        if m:
+            return m
+    return DEFAULT_LANG
+
+
+class _Keep(dict):
+    def __missing__(self, k):
+        return "{" + k + "}"
+
+
+def tr(key: str, lang: str | None = None, **kw) -> str:
+    """Texto traducido; si falta en el idioma, el inglés; plurales {"one", "other"} con n=."""
+    lang = lang or req_lang()
+    v = CATALOGS.get(lang, {}).get(key)
+    if v is None:
+        v = CATALOGS["en"].get(key, key)
+    if isinstance(v, dict):
+        v = v.get("one") if kw.get("n") == 1 and "one" in v else v.get("other", "")
+    return v.format_map(_Keep(kw))
 RUN_EXT  = {"sh": "bash", "ps1": "powershell", "cmd": "cmd"}
 SLUG_RE  = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -123,21 +195,21 @@ class Request:
 
     def read_body(self, rfile) -> None:
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-            raise ApiError(411, "se requiere Content-Length (no se admite chunked)")
+            raise ApiError(411, "err.length_required")
         cl = self.headers.get("Content-Length")
         if cl is None:
             return
         try:
             n = int(cl)
         except ValueError:
-            raise ApiError(400, "Content-Length inválido")
+            raise ApiError(400, "err.bad_length")
         if n < 0:
-            raise ApiError(400, "Content-Length inválido")
+            raise ApiError(400, "err.bad_length")
         if n > MAX_BODY:
-            raise ApiError(413, "demasiado grande")
+            raise ApiError(413, "err.too_large")
         self.body = rfile.read(n)
         if len(self.body) != n:
-            raise ApiError(400, "cuerpo incompleto")
+            raise ApiError(400, "err.incomplete")
         self.body_read = True
 
     def get_data(self, cache: bool = True, as_text: bool = False):
@@ -220,20 +292,18 @@ class App:
                 break
         else:
             if not allowed:
-                return err_response(404, "no encontrado")
-            resp = err_response(405, "método no permitido")
+                return err_response(404, "err.not_found")
+            resp = err_response(405, "err.method")
             resp.headers["Allow"] = ", ".join(sorted(allowed | ({"HEAD"} if "GET" in allowed else set())))
             return resp
         need = access or ("read" if method == "GET" else "write")
         if need != "public":
             have = current_role()
             if have == "none":
-                return err_response(401, "acceso requerido: un token o invitación (?k= o cabecera "
-                                         "X-Token) o una solicitud de acceso aprobada")
+                return err_response(401, "err.auth")
             need_role = {"read": "viewer", "write": "editor", "admin": "admin"}[need]
             if ROLES.index(have) < ROLES.index(need_role):
-                return err_response(403, {"editor": "tu rol es lector: solo puedes ver",
-                                          "admin": "hace falta el rol admin"}[need_role])
+                return err_response(403, "err.need_" + need_role)
         req.read_body(rfile)
         rv = fn(**m.groupdict())
         if isinstance(rv, tuple):        # (respuesta, status)
@@ -258,10 +328,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 resp = app.dispatch(req, self.rfile)
             except ApiError as e:
-                resp = err_response(e.status, e.msg)
+                resp = err_response(e.status, e.key, **e.kw)
             except Exception:
                 traceback.print_exc()
-                resp = err_response(500, "error interno")
+                resp = err_response(500, "err.internal")
             if not req.body_read:
                 self._discard_body()
             self._send(resp, head=req.method == "HEAD")
@@ -387,7 +457,7 @@ def keyed(slug: str) -> dict:
     (quien rastrea URLs no puede distinguir «no existe» de «clave incorrecta»)."""
     p = store.pastes.get(slug)
     if p is None or not key_ok(p):
-        raise ApiError(404, f"no existe '{slug}'")
+        raise ApiError(404, "err.no_channel", slug=slug)
     return p
 
 
@@ -416,20 +486,22 @@ def parse_role(v, default: str | None = None) -> str:
         return default
     role = ROLE_ALIAS.get(str(v).strip().lower()) if isinstance(v, str) else None
     if role is None:
-        raise ApiError(400, "rol inválido: usa viewer (lector), editor o admin")
+        raise ApiError(400, "err.bad_role")
     return role
 
 
 # ── Errores ───────────────────────────────────────────────────────────────────
 
 class ApiError(Exception):
-    def __init__(self, status: int, msg: str):
-        super().__init__(msg)
-        self.status, self.msg = status, msg
+    """Error HTTP con una clave del catálogo (se traduce al idioma de la petición)."""
+    def __init__(self, status: int, key: str, **kw):
+        super().__init__(key)
+        self.status, self.key, self.kw = status, key, kw
 
 
-def err_response(status: int, msg: str) -> Response:
-    """JSON {error} bajo /api/, texto plano en el resto."""
+def err_response(status: int, key: str, **kw) -> Response:
+    """JSON {error} bajo /api/, texto plano en el resto; el mensaje sale del catálogo."""
+    msg = tr(key, **kw)
     if request.path.startswith("/api/"):
         resp = json_response({"error": msg}, status)
     else:
@@ -454,25 +526,6 @@ def unique_slug(base: str, pastes: dict, exclude: str | None = None) -> str:
     return slug
 
 
-WELCOME = """\
-# Relay
-
-Pastebin local con historial y canales de comandos.
-
-## Canales de comandos
-Cada paste es un canal. En el panel «Ejecutar» copias un oneliner (bash,
-PowerShell o cmd), lo pegas en la otra PC y ejecuta la versión guardada del
-paste. La salida vuelve sola a este panel. El oneliner no cambia: en las
-siguientes iteraciones basta con ↑ + Enter en la otra PC.
-
-## Atajos
-- Ctrl+S / Cmd+S — Guardar
-- Tab — Indentar
-
-Más detalles en README.md.
-"""
-
-
 class Store:
     """Base de datos en memoria + volcado atómico a JSON. Todo bajo un único lock."""
 
@@ -491,8 +544,8 @@ class Store:
     def _load(self) -> dict:
         if not os.path.exists(self.path):
             db = {"pastes": {}, "runs": {}}
-            db["pastes"]["bienvenida"] = new_paste("bienvenida", "¡Bienvenido a Relay!",
-                                                   "markdown", WELCOME)
+            db["pastes"]["welcome"] = new_paste("welcome", tr("srv.welcome_title", DEFAULT_LANG),
+                                                "markdown", tr("srv.welcome", DEFAULT_LANG))
             self.db = db
             self.save()
             return db
@@ -561,7 +614,7 @@ class Store:
     def get(self, pid: str) -> dict:
         p = self.pastes.get(pid)
         if p is None:
-            raise ApiError(404, f"no existe '{pid}'")
+            raise ApiError(404, "err.no_channel", slug=pid)
         return p
 
 
@@ -607,7 +660,7 @@ store = Store(DATA_FILE)
 def json_body() -> dict:
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
-        raise ApiError(400, "se esperaba un objeto JSON (Content-Type: application/json)")
+        raise ApiError(400, "err.json")
     return data
 
 
@@ -616,24 +669,24 @@ def opt_str(data: dict, key: str, maxlen: int | None = None) -> str | None:
     if v is None:
         return None
     if not isinstance(v, str):
-        raise ApiError(400, f"'{key}' debe ser texto")
+        raise ApiError(400, "err.not_text", field=key)
     return v[:maxlen] if maxlen else v
 
 
 def check_size(content: str) -> None:
     if len(content.encode()) > MAX_KB * 1024:
-        raise ApiError(413, f"supera {MAX_KB} KB")
+        raise ApiError(413, "err.over_kb", kb=MAX_KB)
 
 
 def check_shell(shell: str | None) -> str | None:
     if shell is not None and shell not in SHELLS:
-        raise ApiError(400, f"shell inválida (usa {', '.join(SHELLS)})")
+        raise ApiError(400, "err.bad_shell", shells=", ".join(SHELLS))
     return shell
 
 
 def check_slug(slug: str) -> str:
     if not SLUG_RE.match(slug):
-        raise ApiError(400, "slug inválido (usa solo letras, números, - _; máx. 80)")
+        raise ApiError(400, "err.bad_slug")
     return slug
 
 
@@ -644,9 +697,9 @@ def int_arg(name: str, default: int | None = None, maximum: int | None = None) -
     try:
         v = int(raw)
     except ValueError:
-        raise ApiError(400, f"'{name}' debe ser un entero")
+        raise ApiError(400, "err.not_int", name=name)
     if v < 0:
-        raise ApiError(400, f"'{name}' debe ser >= 0")
+        raise ApiError(400, "err.negative", name=name)
     return min(v, maximum) if maximum is not None else v
 
 
@@ -702,11 +755,16 @@ def _url(base: str, path: str, **params) -> str:
     return f"{base}{path}" + ("?" + "&".join(q) if q else "")
 
 
-def oneliners(slug: str, base: str, key: str) -> dict:
+def _lang_param(lang: str) -> str | None:
+    """?l= solo cuando no es el idioma del servidor (los oneliners quedan cortos)."""
+    return lang if lang != DEFAULT_LANG else None
+
+
+def oneliners(slug: str, base: str, key: str, lang: str) -> dict:
     def sh(url):  return f"bash -c \"$(curl -fsS '{url}')\""
     def ps(url):  return f"irm '{url}' | iex"
     def cmd(url): return f'curl -fsSo "%TEMP%\\relay-{slug}.cmd" "{url}" && "%TEMP%\\relay-{slug}.cmd"'
-    def u(kind, ext, **kw): return _url(base, f"/{kind}/{slug}.{ext}", c=key, **kw)
+    def u(kind, ext, **kw): return _url(base, f"/{kind}/{slug}.{ext}", c=key, **kw, l=_lang_param(lang))
     return {
         "bash": {"interactive": sh(u("r", "sh", i=1)),
                  "direct":      sh(u("r", "sh")),
@@ -730,7 +788,29 @@ def _sq(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def render_sh(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+def _ps(s: str) -> str:
+    """Texto para PowerShell. El script es ASCII puro (PowerShell 5.1 decodifica text/plain
+    como Latin-1): lo que no es ASCII va en base64 UTF-8."""
+    if s.isascii():
+        return "'" + s.replace("'", "''") + "'"
+    b64 = base64.b64encode(s.encode()).decode()
+    return f"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))"
+
+
+def yes_keys(lang: str) -> str:
+    """Teclas que cuentan como «sí» al confirmar: las del idioma (_meta.yes_keys) más y/Y."""
+    return "".join(sorted(set(tr("_meta.yes_keys", lang) + "yY") - {"{", "}", "_"}))
+
+
+def _ascii(s: str) -> str:
+    """Para .cmd: sin acentos ni símbolos que la consola pueda mostrar mal."""
+    for a, b in (("─", "-"), ("—", "-"), (" · ", " - "), ("¿", ""), ("¡", ""), ("«", '"'), ("»", '"'), ("“", '"'), ("”", '"')):
+        s = s.replace(a, b)
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    return re.sub(r"[&|<>^%]", "", s)
+
+
+def render_sh(slug: str, rev: int, content: str, interactive: bool, out_url: str, lang: str) -> str:
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     if not content.endswith("\n"):
         content += "\n"
@@ -738,14 +818,15 @@ def render_sh(slug: str, rev: int, content: str, interactive: bool, out_url: str
     while delim in content:
         delim = "__RELAY_EOF_" + secrets.token_hex(6)
     confirm = ""
+    cancel = _sq(tr("runner.cancelled", lang))
     if interactive:
         confirm = f"""\
-  printf '\\033[36m── Relay · canal %s (rev %s) ──\\033[0m\\n' {_sq(slug)} {rev} >&2
+  printf '\\033[36m%s\\033[0m\\n' {_sq(tr("runner.header", lang, slug=slug, rev=rev))} >&2
   printf '%s\\n' "$__relay_c" >&2
   printf '\\033[36m──\\033[0m\\n' >&2
   local __relay_a=''
-  if ! read -r -p '¿Ejecutar? [s/N] ' __relay_a </dev/tty; then echo >&2; echo 'cancelado' >&2; return 1; fi
-  case "$__relay_a" in [sSyY]*) ;; *) echo 'cancelado' >&2; return 1 ;; esac
+  if ! read -r -p {_sq(tr("runner.ask", lang))} __relay_a </dev/tty; then echo >&2; echo {cancel} >&2; return 1; fi
+  case "$__relay_a" in [{yes_keys(lang)}]*) ;; *) echo {cancel} >&2; return 1 ;; esac
 """
     return f"""\
 # Relay runner · canal {slug} · rev {rev}
@@ -767,9 +848,9 @@ __relay_main() {{
       -H "X-Host: ${{HOSTNAME:-$(uname -n 2>/dev/null)}}" \\
       -H "X-User: ${{USER:-$(id -un 2>/dev/null)}}" \\
       -H "X-Shell: ${{RELAY_SHELL:-bash}}" "$__relay_u"; then
-    printf '\\033[2m[relay] salida enviada (exit %s)\\033[0m\\n' "$__relay_rc" >&2
+    printf '\\033[2m'{_sq(tr("runner.sent", lang, rc="%s"))}'\\033[0m\\n' "$__relay_rc" >&2
   else
-    printf '[relay] no se pudo enviar la salida\\n' >&2
+    printf '%s\\n' {_sq(tr("runner.send_fail", lang))} >&2
   fi
   rm -f "$__relay_o"
   return "$__relay_rc"
@@ -778,18 +859,18 @@ __relay_main
 """
 
 
-def render_ps(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+def render_ps(slug: str, rev: int, content: str, interactive: bool, out_url: str, lang: str) -> str:
     # Todo el script es ASCII: Windows PowerShell 5.1 decodifica text/plain como Latin-1.
     # El comando y el slug van en base64 (UTF-8) para evitar problemas de comillas y acentos.
     b64 = base64.b64encode(content.encode()).decode()
     confirm = ""
     if interactive:
         confirm = f"""\
-Write-Host ('-- Relay: canal {slug} (rev {rev}) --') -ForegroundColor Cyan
+Write-Host {_ps(tr("runner.header", lang, slug=slug, rev=rev))} -ForegroundColor Cyan
 Write-Host $relay_c
 Write-Host '--' -ForegroundColor Cyan
-$relay_a = Read-Host 'Ejecutar? [s/N]'
-if ($relay_a -notmatch '^[sSyY]') {{ Write-Host 'cancelado'; return }}
+$relay_a = Read-Host {_ps(tr("runner.ask", lang).strip())}
+if ($relay_a -cnotmatch '^[{yes_keys(lang)}]') {{ Write-Host {_ps(tr("runner.cancelled", lang))}; return }}
 """
     return f"""\
 # Relay runner - canal {slug} - rev {rev}
@@ -809,8 +890,8 @@ $relay_t = ($relay_o | Out-String -Width 4096)
 $relay_q = '&x=' + $relay_rc + '&d=' + $relay_sw.Elapsed.TotalSeconds.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) + '&h=' + [uri]::EscapeDataString([Environment]::MachineName) + '&u=' + [uri]::EscapeDataString([Environment]::UserName) + '&s=' + [uri]::EscapeDataString('powershell ' + $PSVersionTable.PSVersion)
 try {{
   Invoke-RestMethod -Method Post -Uri ($relay_u + $relay_q) -Body ([Text.Encoding]::UTF8.GetBytes($relay_t)) -ContentType 'text/plain; charset=utf-8' | Out-Null
-  Write-Host "[relay] salida enviada (exit $relay_rc)" -ForegroundColor DarkGray
-}} catch {{ Write-Warning "[relay] no se pudo enviar la salida: $_" }}
+  Write-Host ({_ps(tr("runner.sent", lang, rc="{0}"))} -f $relay_rc) -ForegroundColor DarkGray
+}} catch {{ Write-Warning ({_ps(tr("runner.send_fail", lang))} + ": $_") }}
 }}
 """
 
@@ -831,7 +912,7 @@ def _cmd_echo(line: str) -> str:
     return "echo(" + "".join(out)
 
 
-def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: str, lang: str) -> str:
     lines = content.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
     out_file = f"%TEMP%\\relay-{slug}-out.txt"
     script = [
@@ -845,13 +926,14 @@ def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: st
         f'set "RELAY_O={out_file}"',
     ]
     if interactive:
-        script += [f"echo -- Relay: canal {slug} (rev {rev}) --"]
+        script += ["echo " + _ascii(tr("runner.header", lang, slug=slug, rev=rev))]
         script += [_cmd_echo(l) for l in lines]
         script += [
             "echo --",
             'set "RELAY_A="',
-            'set /p "RELAY_A=Ejecutar? [s/N] "',
-            'if /i not "%RELAY_A%"=="s" if /i not "%RELAY_A%"=="y" (echo cancelado& goto :relay_end)',
+            'set /p "RELAY_A=' + _ascii(tr("runner.ask", lang)) + '"',
+            "".join(f'if /i not "%RELAY_A%"=="{k}" ' for k in sorted(set(yes_keys(lang).lower())))
+            + "(echo " + _ascii(tr("runner.cancelled", lang)) + "& goto :relay_end)",
         ]
     script += [
         'call :relay_cmd > "%RELAY_O%" 2>&1',
@@ -859,8 +941,8 @@ def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: st
         'type "%RELAY_O%"',
         'curl -fsS -m 30 -o nul --data-binary "@%RELAY_O%" -H "Content-Type: text/plain; charset=utf-8" '
         '-H "X-Exit: %RELAY_RC%" -H "X-Host: %COMPUTERNAME%" -H "X-User: %USERNAME%" -H "X-Shell: cmd" '
-        f'"{out_url}" && echo [relay] salida enviada (exit %RELAY_RC%) '
-        "|| echo [relay] no se pudo enviar la salida",
+        f'"{out_url}" && echo ' + _ascii(tr("runner.sent", lang, rc="RCX")).replace("RCX", "%RELAY_RC%")
+        + " || echo " + _ascii(tr("runner.send_fail", lang)),
         'del "%RELAY_O%" >nul 2>&1',
         ":relay_end",
         "if defined RELAY_CP chcp %RELAY_CP% >nul",
@@ -877,22 +959,22 @@ def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: st
 RENDER = {"bash": render_sh, "powershell": render_ps, "cmd": render_cmd}
 
 
-def render_watch_sh(slug: str, base: str, key: str, direct: bool = False) -> str:
-    url = _url(base, f"/r/{slug}.sh", c=key, i=0 if direct else 1)
-    how = "directo: ejecuta cada versión sin preguntar" if direct else "pide confirmación en cada versión"
+def render_watch_sh(slug: str, base: str, key: str, direct: bool, lang: str) -> str:
+    url = _url(base, f"/r/{slug}.sh", c=key, i=0 if direct else 1, l=_lang_param(lang))
+    how = tr("watch.how_direct" if direct else "watch.how_ask", lang)
     return f"""\
 # Relay watch{" directo" if direct else ""} · canal {slug}
 __relay_watch() {{
   local __relay_h __relay_s __relay_nr __relay_code __relay_rev=0
   __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
   trap 'rm -f "$__relay_h"; echo; exit 130' INT
-  printf '\\033[36m[relay] vigilando canal %s (%s) — Ctrl+C para salir\\033[0m\\n' {_sq(slug)} {_sq(how)} >&2
+  printf '\\033[36m%s\\033[0m\\n' {_sq(tr("watch.start", lang, slug=slug, how=how))} >&2
   while :; do
     __relay_s=$(curl -sS -m 90 -D "$__relay_h" {_sq(url)}"&after=$__relay_rev&wait=55") || {{ sleep 3; continue; }}
     __relay_code=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^HTTP\\/[0-9.]* \\([0-9]*\\).*/\\1/p' | tail -n 1)
     case "$__relay_code" in
       200|204) ;;
-      404) printf '[relay] el canal %s ya no existe o su clave cambió: copia de nuevo el oneliner desde la web\\n' {_sq(slug)} >&2
+      404) printf '%s\\n' {_sq(tr("watch.gone", lang, slug=slug))} >&2
            rm -f "$__relay_h"; trap - INT; return 1 ;;
       *) sleep 3; continue ;;
     esac
@@ -905,19 +987,19 @@ __relay_watch
 """
 
 
-def render_watch_ps(slug: str, base: str, key: str, direct: bool = False) -> str:
-    url = _url(base, f"/r/{slug}.ps1", c=key, i=0 if direct else 1)
-    how = "directo: ejecuta cada version sin preguntar" if direct else "pide confirmacion en cada version"
+def render_watch_ps(slug: str, base: str, key: str, direct: bool, lang: str) -> str:
+    url = _url(base, f"/r/{slug}.ps1", c=key, i=0 if direct else 1, l=_lang_param(lang))
+    how = tr("watch.how_direct" if direct else "watch.how_ask", lang)
     return f"""\
 # Relay watch{" directo" if direct else ""} - canal {slug}
 & {{
 $relay_rev = 0
-Write-Host '[relay] vigilando canal {slug} ({how}) - Ctrl+C para salir' -ForegroundColor Cyan
+Write-Host {_ps(tr("watch.start", lang, slug=slug, how=how))} -ForegroundColor Cyan
 while ($true) {{
   try {{ $relay_r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri ('{url}&after=' + $relay_rev + '&wait=55') }}
   catch {{
     $relay_sc = 0; try {{ $relay_sc = [int]$_.Exception.Response.StatusCode }} catch {{ }}
-    if ($relay_sc -eq 404) {{ Write-Warning '[relay] el canal {slug} ya no existe o su clave cambio: copia de nuevo el oneliner desde la web'; break }}
+    if ($relay_sc -eq 404) {{ Write-Warning {_ps(tr("watch.gone", lang, slug=slug))}; break }}
     Start-Sleep -Seconds 3; continue
   }}
   $relay_nr = @($relay_r.Headers['X-Rev'])[0]
@@ -947,7 +1029,7 @@ def runner(name):
     slug, _, ext = name.partition(".")
     check_slug(slug)
     if ext and ext not in RUN_EXT:
-        raise ApiError(404, "extensión desconocida (usa .sh, .ps1 o .cmd)")
+        raise ApiError(404, "err.bad_ext")
     interactive = request.args.get("i", "") in ("1", "true", "s", "y")
     after = int_arg("after")
     wait  = int_arg("wait", 0, RUNNER_MAX_WAIT)
@@ -965,12 +1047,12 @@ def runner(name):
         rev = want_rev if want_rev is not None else p["rev"]
         content = content_at_rev(p, rev)
     if content is None:
-        raise ApiError(404, f"la revisión {rev} ya no está en el historial")
+        raise ApiError(404, "err.rev_gone", rev=rev)
     if not content.strip():
-        raise ApiError(409, f"el canal '{slug}' está vacío")
+        raise ApiError(409, "err.empty_channel", slug=slug)
 
     out_url = _url(base_url(), f"/o/{slug}", rev=rev, c=key)
-    script = RENDER[shell](slug, rev, content, interactive, out_url)
+    script = RENDER[shell](slug, rev, content, interactive, out_url, req_lang())
     return text(script, X_Rev=rev, X_Shell=shell)
 
 
@@ -984,10 +1066,10 @@ def watcher(name):
         shell = RUN_EXT.get(ext) if ext else detect_shell(p)
     direct = request.args.get("direct", "") in ("1", "true", "s", "y")
     if shell == "bash":
-        return text(render_watch_sh(slug, base_url(), key, direct))
+        return text(render_watch_sh(slug, base_url(), key, direct, req_lang()))
     if shell == "powershell":
-        return text(render_watch_ps(slug, base_url(), key, direct))
-    raise ApiError(400, "watch solo existe para bash (.sh) y PowerShell (.ps1)")
+        return text(render_watch_ps(slug, base_url(), key, direct, req_lang()))
+    raise ApiError(400, "err.watch_shell")
 
 
 # ── Salidas de ejecución (/o/<slug>) ──────────────────────────────────────────
@@ -1075,7 +1157,7 @@ def get_output(slug):
             store.get(slug)
         runs = matching()
         if not runs:
-            return text("(sin salidas)\n", 204 if wait else 404)
+            return text(tr("txt.no_outputs") + "\n", 204 if wait else 404)
         run = runs[0] if (after is not None or min_rev is not None) else runs[-1]
     return text(run["output"], **_run_headers(run))
 
@@ -1087,8 +1169,8 @@ def list_output(slug):
         store.get(slug)
         runs = list(reversed(store.runs(slug)))
     if not runs:
-        return text("(sin salidas)\n")
-    lines = [f"{'#':<5} {'EXIT':<5} {'REV':<5} {'HOST':<20} {'FECHA':<17} BYTES", "─" * 64]
+        return text(tr("txt.no_outputs") + "\n")
+    lines = [f"{'#':<5} {'EXIT':<5} {'REV':<5} {'HOST':<20} {'DATE':<17} BYTES", "─" * 64]
     for r in runs:
         ex = "?" if r["exit"] is None else str(r["exit"])
         lines.append(f"{r['id']:<5} {ex:<5} {str(r['rev'] or '?'):<5} {(r['host'] or '')[:20]:<20} "
@@ -1103,7 +1185,7 @@ def clear_output(slug):
         store.get(slug)
         store.db["runs"].pop(slug, None)
         store.save()
-    return text(f"✓ salidas de '{slug}' borradas\n")
+    return text(tr("txt.outputs_cleared", slug=slug) + "\n")
 
 
 # ── API JSON (interfaz web) ───────────────────────────────────────────────────
@@ -1139,7 +1221,7 @@ def create_paste():
         if slug:
             check_slug(slug)
             if slug in store.pastes:
-                raise ApiError(409, f"el slug '{slug}' ya existe")
+                raise ApiError(409, "err.slug_exists", slug=slug)
         else:
             slug = unique_slug(slugify(title), store.pastes)
         p = new_paste(slug, title, lang, content, shell)
@@ -1169,7 +1251,7 @@ def update_paste(pid):
     with store.lock:
         p = store.get(pid)
         if slug is not None and slug != pid and slug in store.pastes:
-            raise ApiError(409, f"el slug '{slug}' ya existe")
+            raise ApiError(409, "err.slug_exists", slug=slug)
         changed = False
         if content is not None:
             changed |= set_content(p, content)
@@ -1237,7 +1319,7 @@ def api_clear_runs(pid):
 def api_oneliners(pid):
     with store.lock:
         key = store.get(pid)["key"]
-    return jsonify(oneliners(pid, base_url(), key))
+    return jsonify(oneliners(pid, base_url(), key, req_lang()))
 
 
 @app.post("/api/pastes/<pid>/key")
@@ -1319,9 +1401,8 @@ def access_request():
             "role": None, "kind": "request",
         }
         access_changed()
-    print(f"🔔 Relay: solicitud de acceso #{aid} · código {a['code']} · {name or 'sin nombre'} · "
-          f"{a['ip']}  →  acéptala en la web o con: relay access ok {aid} [lector|editor|admin]",
-          flush=True)
+    print(tr("srv.access_notice", DEFAULT_LANG, id=aid, code=a["code"],
+             name=name or tr("srv.no_name", DEFAULT_LANG), ip=a["ip"]), flush=True)
     resp = json_response(_access_mine(a), 201)
     resp.cookies.append(f"relay_view={secret}; Max-Age={COOKIE_AGE}; Path=/; HttpOnly; SameSite=Strict")
     return resp
@@ -1362,13 +1443,13 @@ def access_list():
 def access_decide(aid, action):
     """approve [{role}] (por defecto lector) · deny."""
     if action not in ("approve", "deny"):
-        raise ApiError(404, "acción desconocida (approve o deny)")
+        raise ApiError(404, "err.bad_action")
     data = request.get_json(silent=True)
     role = parse_role((data or {}).get("role") if isinstance(data, dict) else None, "viewer")
     with store.lock:
         a = store.db["access"].get(aid)
         if a is None:
-            raise ApiError(404, f"no existe la solicitud #{aid}")
+            raise ApiError(404, "err.no_request", id=aid)
         if action == "approve":
             a["role"] = role
         a["status"] = "approved" if action == "approve" else "denied"
@@ -1385,7 +1466,7 @@ def access_update(aid):
     with store.lock:
         a = store.db["access"].get(aid)
         if a is None:
-            raise ApiError(404, f"no existe el acceso #{aid}")
+            raise ApiError(404, "err.no_access", id=aid)
         if "role" in data:
             a["role"] = parse_role(data["role"])
         if "name" in data:
@@ -1400,7 +1481,7 @@ def invite_create():
     data = json_body()
     name = (opt_str(data, "name", 40) or "").strip()
     if not name:
-        raise ApiError(400, "pon el nombre de la persona a la que invitas")
+        raise ApiError(400, "err.invite_name")
     role = parse_role(data.get("role"), "viewer")
     secret = secrets.token_urlsafe(24)
     with store.lock:
@@ -1420,7 +1501,7 @@ def invite_create():
 def access_revoke(aid):
     with store.lock:
         if store.db["access"].pop(aid, None) is None:
-            raise ApiError(404, f"no existe la solicitud #{aid}")
+            raise ApiError(404, "err.no_request", id=aid)
         access_changed()
     return json_response({"ok": True})
 
@@ -1441,7 +1522,7 @@ def curl_list():
                         f"{(f'{size}B' if size < 1024 else f'{size // 1024}KB'):<7} "
                         f"{last:<5} {p['updated'][:16].replace('T', ' ')}")
     if not rows:
-        return text("(sin pastes)\n")
+        return text(tr("txt.no_channels") + "\n")
     header = f"  {'SLUG':<24} {'LANG':<11} {'REV':<5} {'SIZE':<7} {'EXIT':<5} UPDATED\n" + "─" * 72
     return text(header + "\n" + "\n".join(rows) + "\n")
 
@@ -1456,7 +1537,7 @@ def curl_get(slug):
         content = p["content"] if rev is None else content_at_rev(p, rev)
         cur = p["rev"]
     if content is None:
-        raise ApiError(404, f"la revisión {rev} no está en el historial")
+        raise ApiError(404, "err.rev_gone", rev=rev)
     return text(content, X_Rev=rev or cur)
 
 
@@ -1470,7 +1551,7 @@ def curl_put(slug):
     check_slug(slug)
     content = request.get_data(as_text=True)
     if not content:
-        raise ApiError(400, "body vacío (¿usaste --data-binary @archivo?)")
+        raise ApiError(400, "err.empty_body")
     check_size(content)
     lang  = (request.headers.get("X-Lang") or "")[:20] or None
     shell = check_shell(request.headers.get("X-Shell"))
@@ -1488,7 +1569,7 @@ def curl_put(slug):
         rev = p["rev"]
         runs = store.runs(slug)
         last_run = runs[-1]["id"] if runs else 0
-    return text(f"✓ guardado en /p/{slug}  (rev {rev}, {len(content.encode())}B)\n",
+    return text(tr("txt.saved", slug=slug, rev=rev, bytes=len(content.encode())) + "\n",
                 X_Rev=rev, X_Last_Run=last_run)
 
 
@@ -1500,7 +1581,7 @@ def curl_delete(slug):
         del store.pastes[slug]
         store.db["runs"].pop(slug, None)
         store.save()
-    return text(f"✓ '{slug}' eliminado\n")
+    return text(tr("txt.deleted", slug=slug) + "\n")
 
 
 # ── Interfaz web ──────────────────────────────────────────────────────────────
@@ -1524,6 +1605,23 @@ def index():
     return _page()
 
 
+@app.get("/i18n", access="public")
+def i18n_index():
+    """Idiomas disponibles (cada i18n/<código>.json) y el del servidor."""
+    return jsonify(default=DEFAULT_LANG,
+                   languages=[{"code": c, "name": cat.get("_meta.name", c)} for c, cat in CATALOGS.items()])
+
+
+@app.get("/i18n/<name>", access="public")
+def i18n_catalog(name):
+    code, _, ext = name.partition(".")
+    if ext != "json" or code not in CATALOGS:
+        raise ApiError(404, "err.not_found")
+    resp = json_response(CATALOGS[code])
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.get("/ver", access="public")
 def view_only():
     """La misma web, siempre en solo lectura (para compartir sin dar el token)."""
@@ -1543,20 +1641,21 @@ if __name__ == "__main__":
     ip = lan_ip()
     q = f"/?k={TOKEN}" if TOKEN else "/"
     print("\n🚀  Relay")
-    print(f"   local:   http://localhost:{PORT}{q}")
+    L = DEFAULT_LANG
+    print(f"   {tr('srv.local', L) + ':':<9}http://localhost:{PORT}{q}")
     if ip:
-        print(f"   red:     http://{ip}:{PORT}{q}")
-    print(f"   ver:     http://{ip or 'localhost'}:{PORT}/ver   (siempre solo lectura, para cualquier rol)")
+        print(f"   {tr('srv.lan', L) + ':':<9}http://{ip}:{PORT}{q}")
+    print(f"   {tr('srv.ver', L) + ':':<9}http://{ip or 'localhost'}:{PORT}/ver   {tr('srv.ver_note', L)}")
     if TOKEN:
-        print(f"   token:   {TOKEN}   (en {os.path.basename(TOKEN_FILE)}; bórralo para generar otro)")
+        print(f"   token:   {TOKEN}   {tr('srv.token_note', L, file=os.path.basename(TOKEN_FILE))}")
         print(f"   curl:    curl -H 'X-Token: {TOKEN}' http://{ip or 'localhost'}:{PORT}/p")
     else:
-        print("   ⚠️  RELAY_NOAUTH=1: cualquiera en la red puede cambiar tus comandos")
+        print("   " + tr("srv.noauth", L))
     print()
     server = Server((HOST, PORT), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nRelay detenido.")
+        print("\n" + tr("srv.stopped", DEFAULT_LANG))
     finally:
         server.server_close()

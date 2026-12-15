@@ -257,6 +257,9 @@ textarea.code::placeholder{color:var(--muted)}
 .login-alt summary{cursor:pointer;font-size:12px;color:var(--dim);list-style-position:inside}
 .login-alt summary:hover{color:var(--text)}
 .login-alt form{margin-top:10px}
+select.lang-pick{background:transparent;border:1px solid var(--border);border-radius:6px;font-size:12px;padding:4px 6px;color:var(--dim);outline:none;cursor:pointer}
+select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
+.login-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .access-code{font-family:var(--mono);font-size:30px;letter-spacing:6px;text-align:center;color:var(--blue)}
 
 /* Toast */
@@ -295,39 +298,40 @@ textarea.code::placeholder{color:var(--muted)}
   <div class="app">
     <header class="topbar">
       <div class="logo">re<span>lay</span></div>
-      <div class="tagline">Ejecuta comandos en otras PCs de tu red y mira el resultado aquí</div>
+      <div class="tagline" data-i18n="app.tagline"></div>
       <div class="topbar-gap"></div>
+      <span id="lang-slot"></span>
       <span class="whoami" id="whoami"></span>
-      <button class="btn" id="btn-people" hidden>👥 Personas <span class="badge" id="people-badge" hidden></span></button>
-      <button class="btn btn-accent" id="btn-new">＋ Nuevo canal</button>
+      <button class="btn" id="btn-people" hidden><span data-i18n="people.btn"></span> <span class="badge" id="people-badge" hidden></span></button>
+      <button class="btn btn-accent" id="btn-new" data-i18n="app.new_channel"></button>
     </header>
 
     <aside class="sidebar">
       <div class="side-head">
-        <div class="side-title"><h2>Canales</h2><small id="list-count"></small></div>
-        <div class="side-help">Un canal guarda un comando. Ábrelo para editarlo, ejecutarlo en otra PC y ver lo que respondió.</div>
-        <div class="search"><span class="search-icon">⌕</span><input id="search" placeholder="Buscar canal…" autocomplete="off"/></div>
+        <div class="side-title"><h2 data-i18n="side.title"></h2><small id="list-count"></small></div>
+        <div class="side-help" data-i18n="side.help"></div>
+        <div class="search"><span class="search-icon">⌕</span><input id="search" data-i18n-ph="side.search" autocomplete="off"/></div>
       </div>
       <div id="list"></div>
       <div class="legend" id="legend">
-        <span><i class="status-dot ok"></i>salió bien</span>
-        <span><i class="status-dot bad"></i>falló</span>
-        <span><i class="status-dot"></i>sin ejecutar</span>
+        <span><i class="status-dot ok"></i><span data-i18n="side.legend_ok"></span></span>
+        <span><i class="status-dot bad"></i><span data-i18n="side.legend_bad"></span></span>
+        <span><i class="status-dot"></i><span data-i18n="side.legend_none"></span></span>
       </div>
       <div class="sidebar-foot" id="lan" hidden></div>
     </aside>
 
     <main class="main">
       <div class="empty-state" id="empty">
-        <p id="empty-msg">Cargando…</p>
+        <p id="empty-msg">…</p>
       </div>
 
       <div class="channel" id="editor" hidden>
         <div class="ch-head">
-          <div class="ch-kicker" id="ch-kicker">Canal</div>
-          <input class="title-input" id="title" placeholder="Ponle un nombre (p. ej. «Espacio en disco del portátil»)" maxlength="80"/>
-          <button class="slug-chip" id="slug" title="Nombre del canal en las direcciones (URLs) — clic para cambiarlo"></button>
-          <button class="btn btn-danger btn-sm" id="btn-del">Eliminar</button>
+          <div class="ch-kicker" id="ch-kicker"></div>
+          <input class="title-input" id="title" data-i18n-ph="ch.title_ph" maxlength="80"/>
+          <button class="slug-chip" id="slug" data-i18n-title="ch.slug_title"></button>
+          <button class="btn btn-danger btn-sm" id="btn-del"></button>
         </div>
 
         <nav class="tabs" id="tabs" role="tablist"></nav>
@@ -335,17 +339,17 @@ textarea.code::placeholder{color:var(--muted)}
         <!-- Paso 1: comando -->
         <section class="pane" id="pane-cmd">
           <div class="edit-hint">
-            <span class="grow" id="cmd-hint">Escribe aquí el comando o script que quieres ejecutar en la otra PC.</span>
-            <label class="row" style="gap:6px">Lenguaje <select class="lang-select" id="lang" title="Solo para colorear y sugerir la shell"></select></label>
-            <button class="btn btn-sm" id="btn-copy" title="Copiar el comando al portapapeles">Copiar texto</button>
+            <span class="grow" id="cmd-hint"></span>
+            <label class="row" style="gap:6px"><span data-i18n="cmd.lang"></span> <select class="lang-select" id="lang" data-i18n-title="cmd.lang_title"></select></label>
+            <button class="btn btn-sm" id="btn-copy" data-i18n="cmd.copy" data-i18n-title="cmd.copy_title"></button>
           </div>
           <div class="editor-wrap">
-            <textarea class="code" id="code" placeholder="Por ejemplo:&#10;df -h&#10;uname -a" spellcheck="false"></textarea>
+            <textarea class="code" id="code" data-i18n-ph="cmd.placeholder" spellcheck="false"></textarea>
           </div>
           <div class="edit-foot">
             <div class="statusbar" id="status"></div>
-            <button class="btn btn-accent" id="btn-save" disabled>Guardado</button>
-            <button class="btn" id="btn-next">Siguiente: ejecutar en otra PC →</button>
+            <button class="btn btn-accent" id="btn-save" disabled></button>
+            <button class="btn" id="btn-next" data-i18n="cmd.next"></button>
           </div>
         </section>
 
@@ -369,27 +373,27 @@ textarea.code::placeholder{color:var(--muted)}
 </div>
 <dialog class="people" id="people" aria-labelledby="people-title">
   <div class="dlg-head">
-    <h2 id="people-title">👥 Personas con acceso</h2>
-    <button class="btn btn-sm" id="people-close">Cerrar</button>
+    <h2 id="people-title" data-i18n="people.title"></h2>
+    <button class="btn btn-sm" id="people-close" data-i18n="people.close"></button>
   </div>
   <div class="dlg-body">
     <div class="roles" id="roles"></div>
     <section>
-      <h3 id="pend-title">Esperando aprobación</h3>
+      <h3 id="pend-title" data-i18n="people.pending"></h3>
       <div class="access-list" id="access-pending"></div>
     </section>
     <section>
-      <h3>Invitar a alguien</h3>
-      <p class="hint">Crea un enlace personal con un rol. Quien lo abra entra directamente, sin esperar aprobación.</p>
+      <h3 data-i18n="people.invite"></h3>
+      <p class="hint" data-i18n="people.invite_help"></p>
       <form class="row" id="invite-form">
-        <input id="inv-name" placeholder="Nombre (p. ej. «Ana»)" maxlength="40" autocomplete="off"/>
+        <input id="inv-name" data-i18n-ph="people.inv_name_ph" maxlength="40" autocomplete="off"/>
         <span id="inv-role-slot"></span>
-        <button class="btn btn-accent" type="submit">Crear invitación</button>
+        <button class="btn btn-accent" type="submit" data-i18n="people.inv_create"></button>
       </form>
       <div id="inv-result"></div>
     </section>
     <section>
-      <h3 id="list-title">Con acceso</h3>
+      <h3 id="list-title"></h3>
       <div class="access-list" id="access"></div>
     </section>
   </div>
@@ -403,16 +407,15 @@ textarea.code::placeholder{color:var(--muted)}
 const LANGS = ['plain','python','javascript','typescript','html','css','bash','powershell','batch','sql','json','yaml','markdown','rust','go','java','c','php','ruby'];
 const SHELLS = ['bash','powershell','cmd'];
 const SHELL_INFO = {
-  bash:       {icon:'🐧', os:'Linux / macOS', name:'bash', help:'También WSL y Git Bash'},
-  powershell: {icon:'🪟', os:'Windows', name:'PowerShell', help:'Windows 10/11 (recomendado)'},
-  cmd:        {icon:'🪟', os:'Windows clásico', name:'cmd', help:'Símbolo del sistema'},
+  bash:       {icon:'🐧', name:'bash'},
+  powershell: {icon:'🪟', name:'PowerShell'},
+  cmd:        {icon:'🪟', name:'cmd'},
 };
 const MODES = ['interactive', 'direct', 'watch', 'watch_direct'];
 const isWatch = k => k === 'watch' || k === 'watch_direct';
 const isDirect = k => k === 'direct' || k === 'watch_direct';
 const modeOf = (watch, direct) => watch ? (direct ? 'watch_direct' : 'watch') : (direct ? 'direct' : 'interactive');
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
-const DISCARD_MSG = 'Hay cambios sin guardar. ¿Descartar?';
 
 // ── Small helpers ────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
@@ -423,10 +426,70 @@ const store = {
   set(k, v){ try { localStorage.setItem(k, v); } catch { /* ignore */ } },
 };
 
+// ── Idiomas: catálogos /i18n/<código>.json (clave → texto); el inglés es la base ──
+let LOCALE = 'en', CAT = {}, BASE = {}, LANGS_AVAIL = [{code:'en', name:'English'}];
+
+// t('clave', {var}) → texto. Plurales: {"one": "...", "other": "..."} con vars.n (reglas CLDR).
+function t(key, vars){
+  let s = CAT[key] != null ? CAT[key] : (BASE[key] != null ? BASE[key] : key);
+  if (s && typeof s === 'object') {
+    let cat = 'other';
+    try { cat = new Intl.PluralRules(LOCALE).select(Number(vars && vars.n)); } catch { /* sin Intl */ }
+    s = s[cat] != null ? s[cat] : s.other;
+  }
+  return String(s).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null) ? String(vars[k]) : m);
+}
+// Igual que t(), pero las variables pueden ser nodos (negritas, insignias…): devuelve una lista.
+function tn(key, vars){
+  const s = t(key), out = [];
+  let last = 0;
+  s.replace(/\{(\w+)\}/g, (m, k, i) => {
+    out.push(s.slice(last, i), (vars && vars[k] != null) ? vars[k] : m);
+    last = i + m.length;
+    return m;
+  });
+  out.push(s.slice(last));
+  return out.filter(x => x !== '');
+}
+
+async function loadI18n(){
+  const get = async url => { try { const r = await fetch(url, {cache:'no-cache'}); return r.ok ? await r.json() : null; } catch { return null; } };
+  const idx = await get('/i18n') || {default:'en', languages:LANGS_AVAIL};
+  LANGS_AVAIL = idx.languages;
+  const codes = LANGS_AVAIL.map(l => l.code);
+  const pick = c => {
+    c = String(c || '').toLowerCase();
+    return codes.includes(c) ? c : (codes.includes(c.split('-')[0]) ? c.split('-')[0] : null);
+  };
+  // Tu elección > idiomas del navegador > idioma del servidor > inglés
+  const wanted = [store.get('relay.lang', ''), ...(navigator.languages || [navigator.language]), idx.default];
+  LOCALE = wanted.map(pick).find(Boolean) || 'en';
+  BASE = await get('/i18n/en.json') || {};
+  CAT = LOCALE === 'en' ? BASE : (await get('/i18n/' + LOCALE + '.json') || {});
+  document.documentElement.lang = LOCALE;
+  applyStatic(document);
+}
+
+function applyStatic(root){
+  root.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  root.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
+  root.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
+}
+
+function langPicker(){
+  return h('select', {class:'lang-pick', title:t('lang.title'), 'aria-label':t('lang.title'), onchange: e => {
+      if (state.dirty && !confirm(t('msg.discard'))) { e.target.value = LOCALE; return; }
+      state.dirty = false;
+      store.set('relay.lang', e.target.value);
+      location.reload();
+    }},
+    LANGS_AVAIL.map(l => h('option', {value:l.code, selected:l.code === LOCALE}, '🌐 ' + l.name)));
+}
+
 const fmtDate = iso => {
   if (!iso) return '—';
   const d = new Date(iso);
-  return d.toLocaleDateString('es',{day:'2-digit',month:'short'})+' '+d.toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
+  return d.toLocaleDateString(LOCALE, {day:'2-digit', month:'short'}) + ' ' + d.toLocaleTimeString(LOCALE, {hour:'2-digit', minute:'2-digit'});
 };
 const fmtSize = str => {
   const b = new TextEncoder().encode(str || '').length;
@@ -474,10 +537,10 @@ function toast(msg, err = false){
 class ApiError extends Error {
   constructor(status, msg){ super(msg); this.status = status; }
 }
-const STATUS_MSG = {400:'Petición inválida', 404:'No encontrado', 409:'Conflicto: ya existe', 413:'Demasiado grande'};
+const statusMsg = st => [400, 404, 409, 413].includes(st) ? t('msg.status_' + st) : t('msg.status_other', {status:st});
 
 async function api(path, {method = 'GET', body, signal} = {}){
-  const opt = {method, signal, credentials:'same-origin', cache:'no-store', headers:{}};
+  const opt = {method, signal, credentials:'same-origin', cache:'no-store', headers:{'X-Relay-Lang':LOCALE}};
   if (body !== undefined) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
@@ -487,10 +550,10 @@ async function api(path, {method = 'GET', body, signal} = {}){
   try { data = await res.json(); } catch { /* non-JSON body */ }
   if (res.status === 401) {
     showLogin();
-    throw new ApiError(401, 'Token requerido');
+    throw new ApiError(401, t('msg.auth_required'));
   }
   if (!res.ok) {
-    const msg = (data && data.error) || STATUS_MSG[res.status] || ('Error ' + res.status);
+    const msg = (data && data.error) || statusMsg(res.status);
     throw new ApiError(res.status, msg);
   }
   return data;
@@ -499,7 +562,7 @@ const pasteUrl = (id, rest = '') => '/api/pastes/' + enc(id) + rest;
 
 function errMsg(e){
   if (e instanceof ApiError) return e.message;
-  return 'Error de red — ¿servidor caído?';
+  return t('msg.network');
 }
 function fail(e, prefix){
   if (!e || e.name === 'AbortError' || e.status === 401) return;
@@ -533,8 +596,8 @@ async function copyText(s){
     try { await navigator.clipboard.writeText(s); ok = true; } catch { ok = false; }
   }
   if (!ok) ok = legacyCopy(s);
-  if (ok) toast('Copiado ✓');
-  else toast('No se pudo copiar — selecciona el texto y copia manualmente', true);
+  if (ok) toast(t('msg.copied'));
+  else toast(t('msg.copy_fail'), true);
   return ok;
 }
 
@@ -557,13 +620,14 @@ function guessShell(lang, content){
 const fmtAgo = iso => {
   if (!iso) return '';
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 45) return 'hace un momento';
-  if (s < 3600) return 'hace ' + Math.round(s / 60) + ' min';
-  if (s < 86400) return 'hace ' + Math.round(s / 3600) + ' h';
-  if (s < 7 * 86400) return 'hace ' + Math.round(s / 86400) + ' d';
+  if (s < 45) return t('time.just_now');
+  let rtf;
+  try { rtf = new Intl.RelativeTimeFormat(LOCALE, {numeric:'auto', style:'long'}); } catch { return fmtDate(iso); }
+  if (s < 3600) return rtf.format(-Math.round(s / 60), 'minute');
+  if (s < 86400) return rtf.format(-Math.round(s / 3600), 'hour');
+  if (s < 7 * 86400) return rtf.format(-Math.round(s / 86400), 'day');
   return fmtDate(iso);
 };
-const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 // ── State ────────────────────────────────────────────────────────────────────
 const emptyDraft = () => ({title:'', lang:'plain', content:'', shell:'auto'});
@@ -645,12 +709,12 @@ function schedule(...fns){
 
 // ── Render: sidebar ──────────────────────────────────────────────────────────
 function lastRunText(lr){
-  if (!lr) return {cls:'', text:'Sin ejecutar todavía'};
+  if (!lr) return {cls:'', text:t('side.status_never')};
   const ok = lr.exit === 0;
+  const v = {host:lr.host || '?', ago:fmtAgo(lr.at), code:lr.exit};
   return {
     cls: ok ? 'ok' : 'bad',
-    text: (ok ? '✓ Bien' : '✗ Falló' + (lr.exit != null ? ' (código ' + lr.exit + ')' : '')) +
-          ' en ' + (lr.host || '?') + ' · ' + fmtAgo(lr.at),
+    text: t(ok ? 'side.status_ok' : (lr.exit != null ? 'side.status_bad' : 'side.status_bad_nocode'), v),
   };
 }
 
@@ -666,26 +730,26 @@ function renderSidebar(){
     items.push(h('div', {class:'paste-item active', onclick:() => $('title').focus()},
       h('i', {class:'status-dot new'}),
       h('div', {class:'pi-body'},
-        h('div', {class:'pi-title'}, state.draft.title || 'Canal nuevo'),
-        h('div', {class:'pi-meta new'}, 'Sin guardar'))));
+        h('div', {class:'pi-title'}, state.draft.title || t('side.new_item')),
+        h('div', {class:'pi-meta new'}, t('side.unsaved')))));
   }
   for (const p of list) {
     const lr = lastRunText(p.last_run);
     items.push(h('div', {
         class: 'paste-item' + (!state.isNew && p.id === state.activeId ? ' active' : ''),
         onclick: () => selectPaste(p.id),
-        title: p.last_run ? 'Última ejecución: ' + fmtDate(p.last_run.at) : 'Nadie lo ha ejecutado todavía',
+        title: p.last_run ? t('side.last_run_title', {date:fmtDate(p.last_run.at)}) : t('side.never_title'),
       },
       h('i', {class:'status-dot ' + lr.cls}),
       h('div', {class:'pi-body'},
-        h('div', {class:'pi-title'}, p.title || p.id || 'Sin nombre'),
+        h('div', {class:'pi-title'}, p.title || p.id || t('side.untitled')),
         h('div', {class:'pi-meta ' + lr.cls}, lr.text))));
   }
   if (!list.length && !state.isNew) {
-    items.push(h('div', {class:'empty-sidebar'}, q ? 'Ningún canal coincide con «' + state.search.trim() + '».'
-      : (state.readOnly ? 'Todavía no hay canales.' : 'Aún no hay canales. Pulsa «＋ Nuevo canal» arriba.')));
+    items.push(h('div', {class:'empty-sidebar'}, q ? t('side.no_match', {q:state.search.trim()})
+      : t(state.readOnly ? 'side.empty_ro' : 'side.empty')));
   }
-  $('list-count').textContent = plural(list.length, 'canal', 'canales');
+  $('list-count').textContent = t('side.count', {n:list.length});
   $('legend').hidden = !state.pastes.length;
   $('list').replaceChildren(...items);
 }
@@ -695,12 +759,12 @@ function renderLan(){
   const box = $('lan');
   box.hidden = !urls.length;
   box.replaceChildren(
-    h('div', {class:'section-label'}, 'Abrir Relay desde otro equipo'),
-    h('div', {class:'foot-help'}, 'Clic para copiar la dirección.'),
-    ...urls.map(u => h('div', {class:'lan-url', title:'Copiar — acceso completo (pide el token)', onclick:() => copyText(u)},
-      h('b', null, 'web'), u)),
-    ...urls.map(u => h('div', {class:'lan-url', title:'Copiar — solo lectura (pide acceso o el token)',
-                               onclick:() => copyText(u + '/ver')}, h('b', null, 'ver'), u + '/ver')));
+    h('div', {class:'section-label'}, t('lan.title')),
+    h('div', {class:'foot-help'}, t('lan.help')),
+    ...urls.map(u => h('div', {class:'lan-url', title:t('lan.web_title'), onclick:() => copyText(u)},
+      h('b', null, t('lan.web')), u)),
+    ...urls.map(u => h('div', {class:'lan-url', title:t('lan.ver_title'),
+                               onclick:() => copyText(u + '/ver')}, h('b', null, t('lan.ver')), u + '/ver')));
 }
 
 // ── Render: bienvenida / editor ──────────────────────────────────────────────
@@ -714,18 +778,14 @@ function renderWelcome(msg){
   const box = $('empty');
   if (msg) { box.replaceChildren(h('p', null, msg)); return; }
   box.replaceChildren(
-    h('h1', null, state.pastes.length ? 'Elige un canal' : 'Bienvenido a Relay'),
-    h('p', null, 'Relay ejecuta comandos en otras computadoras de tu red sin instalar nada en ellas. Así funciona:'),
-    h('div', {class:'how'},
-      h('div', null, h('span', {class:'n'}, '1'), h('b', null, 'Escribe el comando'),
-        h('small', null, 'Crea un canal y escribe lo que quieres ejecutar, por ejemplo «df -h».')),
-      h('div', null, h('span', {class:'n'}, '2'), h('b', null, 'Pégalo en la otra PC'),
-        h('small', null, 'Relay te da una línea para copiar. Pégala en una terminal de la otra computadora.')),
-      h('div', null, h('span', {class:'n'}, '3'), h('b', null, 'Mira el resultado aquí'),
-        h('small', null, 'Lo que imprima el comando vuelve solo a esta página, en la pestaña Salidas.'))),
+    h('h1', null, t(state.pastes.length ? 'welcome.pick' : 'welcome.title')),
+    h('p', null, t('welcome.intro')),
+    h('div', {class:'how'}, ['1', '2', '3'].map(n =>
+      h('div', null, h('span', {class:'n'}, n), h('b', null, t('welcome.s' + n + '_title')),
+        h('small', null, t('welcome.s' + n + '_body'))))),
     state.readOnly
-      ? (state.pastes.length ? h('p', null, 'Elige un canal de la lista de la izquierda.') : null)
-      : h('button', {class:'btn btn-accent btn-lg', onclick:newPaste}, state.pastes.length ? '＋ Nuevo canal' : '＋ Crear mi primer canal'));
+      ? (state.pastes.length ? h('p', null, t('welcome.pick_left')) : null)
+      : h('button', {class:'btn btn-accent btn-lg', onclick:newPaste}, t(state.pastes.length ? 'app.new_channel' : 'welcome.first')));
 }
 
 // Only on selection changes: pushes draft into inputs (never on keystrokes).
@@ -742,20 +802,18 @@ function loadDraftIntoEditor(){
 }
 
 function renderToolbar(){
-  $('ch-kicker').textContent = state.isNew ? 'Canal nuevo (sin guardar)' : (state.readOnly ? 'Canal · solo lectura' : 'Canal');
+  $('ch-kicker').textContent = t(state.isNew ? 'ch.kicker_new' : (state.readOnly ? 'ch.kicker_ro' : 'ch.kicker'));
   const slug = $('slug');
   slug.hidden = state.isNew || !state.activeId;
   slug.textContent = '🔗 /' + (state.activeId || '');
 
-  $('btn-del').textContent = state.isNew ? 'Descartar' : 'Eliminar canal';
+  $('btn-del').textContent = t(state.isNew ? 'ch.discard' : 'ch.delete');
 
   const sb = $('btn-save');
   sb.disabled = !state.dirty || state.saving;
-  sb.textContent = state.saving ? 'Guardando…' : state.isNew ? 'Guardar canal (Ctrl+S)' : (state.dirty ? 'Guardar (Ctrl+S)' : '✓ Guardado');
+  sb.textContent = t(state.saving ? 'save.saving' : state.isNew ? 'save.new' : (state.dirty ? 'save.save' : 'save.saved'));
   $('btn-next').hidden = state.isNew;
-  $('cmd-hint').textContent = state.readOnly
-    ? 'Este es el comando que ejecutan los oneliners de este canal.'
-    : 'Escribe aquí el comando o script que quieres ejecutar en la otra PC.';
+  $('cmd-hint').textContent = t(state.readOnly ? 'cmd.hint_ro' : 'cmd.hint');
   renderTabs();
 }
 
@@ -763,11 +821,11 @@ function tabDef(){
   const n = state.runs.length;
   const hc = histCount();
   return [
-    {key:'cmd',  step:'1', label:'Comando'},
-    {key:'run',  step:'2', label:'Ejecutar en otra PC', disabled: state.isNew, why:'Guarda el canal primero'},
-    {key:'out',  step:'3', label: state.isNew ? 'Salidas' : 'Salidas (' + (state.runsLoaded ? n : '…') + ')', disabled: state.isNew, why:'Guarda el canal primero', badge: state.unread},
-    {key:'hist', label:'Versiones anteriores (' + hc + ')', disabled: state.isNew || hc === 0, secondary:true,
-     why: state.isNew ? 'Guarda el canal primero' : 'Aparecen cuando guardas cambios'},
+    {key:'cmd',  step:'1', label:t('tab.cmd')},
+    {key:'run',  step:'2', label:t('tab.run'), disabled: state.isNew, why:t('tab.save_first')},
+    {key:'out',  step:'3', label: state.isNew ? t('tab.out') : t('tab.out_n', {n: state.runsLoaded ? n : '…'}), disabled: state.isNew, why:t('tab.save_first'), badge: state.unread},
+    {key:'hist', label:t('tab.hist', {n:hc}), disabled: state.isNew || hc === 0, secondary:true,
+     why: t(state.isNew ? 'tab.save_first' : 'tab.hist_why')},
   ];
 }
 
@@ -788,7 +846,7 @@ function renderTabs(){
       },
       d.step ? h('span', {class:'step'}, d.step) : h('span', null, '🕘'),
       d.label,
-      d.badge ? h('span', {class:'badge', title:'Salidas nuevas'}, '+' + d.badge) : null));
+      d.badge ? h('span', {class:'badge', title:t('tab.new_outputs')}, '+' + d.badge) : null));
   }
   $('tabs').replaceChildren(...kids);
   for (const t of TABS) $('pane-' + t).hidden = t !== state.tab;
@@ -808,10 +866,10 @@ function renderStatus(){
   const p = active();
   const kv = (k, v) => h('span', null, k + ' ', h('b', null, v));
   $('status').replaceChildren(...[
-    state.dirty ? h('span', {class:'unsaved'}, '● Cambios sin guardar')
-      : (!state.isNew && p ? h('span', {class:'saved', title:fmtDate(p.updated)}, '✓ Guardado ' + fmtAgo(p.updated)) : null),
-    kv('líneas', c.split('\n').length),
-    kv('tamaño', fmtSize(c)),
+    state.dirty ? h('span', {class:'unsaved'}, t('status.unsaved'))
+      : (!state.isNew && p ? h('span', {class:'saved', title:fmtDate(p.updated)}, t('status.saved', {ago:fmtAgo(p.updated)})) : null),
+    kv(t('status.lines'), c.split('\n').length),
+    kv(t('status.size'), fmtSize(c)),
   ].filter(Boolean));
 }
 
@@ -821,20 +879,19 @@ function renderHist(){
   const hist = (state.full && state.full.history) || null;
   const rows = [
     h('div', {class:'runs-head'},
-      h('h3', null, 'Versiones anteriores'),
+      h('h3', null, t('hist.title')),
       h('button', {class:'btn btn-danger btn-sm w-only', onclick:purgeHistory,
-        title:'Útil si guardaste una contraseña o un secreto'}, 'Borrar todas')),
-    h('div', {class:'hint'}, 'Cada vez que guardas, la versión anterior queda aquí (las últimas 20). ' +
-      (state.readOnly ? '' : '«Recuperar» la copia al editor; después guarda para usarla.')),
+        title:t('hist.purge_title')}, t('hist.purge'))),
+    h('div', {class:'hint'}, t('hist.help') + (state.readOnly ? '' : ' ' + t('hist.help_restore'))),
   ];
-  const list = [h('div', {class:'hist-entry is-current'}, h('span', {class:'grow'}, '● Versión actual'),
+  const list = [h('div', {class:'hist-entry is-current'}, h('span', {class:'grow'}, t('hist.current')),
     active() ? h('span', {class:'hint'}, fmtDate(active().updated)) : null)];
-  if (!hist) list.push(h('div', {class:'hint'}, 'Cargando…'));
+  if (!hist) list.push(h('div', {class:'hint'}, t('app.loading')));
   else [...hist].reverse().forEach(v => list.push(
     h('div', {class:'hist-entry'},
-      h('span', {class:'grow'}, fmtDate(v.saved_at) + ' · ' + fmtSize(v.content) + (v.rev != null ? ' · versión ' + v.rev : '')),
-      h('button', {class:'btn btn-sm', onclick:() => previewVersion(v)}, 'Ver'),
-      h('button', {class:'btn btn-sm w-only', onclick:() => restoreVersion(v.content)}, 'Recuperar'))));
+      h('span', {class:'grow'}, fmtDate(v.saved_at) + ' · ' + fmtSize(v.content) + (v.rev != null ? ' · ' + t('hist.rev', {rev:v.rev}) : '')),
+      h('button', {class:'btn btn-sm', onclick:() => previewVersion(v)}, t('hist.view')),
+      h('button', {class:'btn btn-sm w-only', onclick:() => restoreVersion(v.content)}, t('hist.restore')))));
   rows.push(h('div', {class:'hist-list'}, list));
   box.replaceChildren(...rows);
 }
@@ -844,8 +901,8 @@ function previewVersion(v){
   const prev = box.querySelector('.hist-preview');
   if (prev) prev.remove();
   box.append(h('div', {class:'hist-preview q'},
-    h('div', {class:'q-title'}, 'Versión del ' + fmtDate(v.saved_at)),
-    h('pre', {class:'run-out'}, v.content || '(vacía)')));
+    h('div', {class:'q-title'}, t('hist.preview_title', {date:fmtDate(v.saved_at)})),
+    h('pre', {class:'run-out'}, v.content || t('hist.empty'))));
   box.lastChild.scrollIntoView({behavior:'smooth', block:'nearest'});
 }
 
@@ -876,68 +933,58 @@ function renderRunCtl(force = false){
 
   // Pregunta 1: sistema de la otra PC
   out.push(h('div', {class:'q'},
-    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '1'), '¿Qué sistema tiene la otra PC?'),
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '1'), t('run.q1')),
     h('div', {class:'choices'}, SHELLS.map(s => {
       const i = SHELL_INFO[s];
-      return choice(s === shell, false, i.icon + ' ' + i.os, i.name + ' · ' + i.help, () => setShell(s),
-        (s === shell && guessed) ? h('span', {class:'tag', title:'Deducido del contenido; elige uno para fijarlo'}, 'sugerido') : null);
+      return choice(s === shell, false, i.icon + ' ' + t('shell.' + s + '_os'), i.name + ' · ' + t('shell.' + s + '_help'), () => setShell(s),
+        (s === shell && guessed) ? h('span', {class:'tag', title:t('run.suggested_title')}, t('run.suggested')) : null);
     }))));
 
   // Pregunta 2: cuántas veces
   out.push(h('div', {class:'q'},
-    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '2'), '¿Cuántas veces se ejecuta?'),
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '2'), t('run.q2')),
     h('div', {class:'choices'},
-      choice(!watch, false, 'Una sola vez', 'Ejecuta la versión guardada y termina.', () => setMode(modeOf(false, direct))),
-      choice(watch, shell === 'cmd', 'Cada vez que guardes',
-        shell === 'cmd' ? 'No disponible en cmd — elige PowerShell.' : 'La terminal se queda esperando: cada versión nueva que guardes se ejecuta allí. Ctrl+C para parar.',
+      choice(!watch, false, t('run.once'), t('run.once_help'), () => setMode(modeOf(false, direct))),
+      choice(watch, shell === 'cmd', t('run.watch'), t(shell === 'cmd' ? 'run.watch_cmd' : 'run.watch_help'),
         () => setMode(modeOf(true, direct)))),
-    cmdBlocked ? h('div', {class:'q-sub'}, 'cmd no puede quedarse esperando; se usa «una sola vez».') : null));
+    cmdBlocked ? h('div', {class:'q-sub'}, t('run.watch_cmd_note')) : null));
 
   // Pregunta 3: confirmar
   out.push(h('div', {class:'q'},
-    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '3'), '¿Preguntar antes de ejecutar?'),
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '3'), t('run.q3')),
     h('div', {class:'choices'},
-      choice(!direct, false, 'Sí, preguntar', 'La otra PC muestra el comando y espera a que pulses «s».', () => setMode(modeOf(watch, false)),
-        h('span', {class:'tag'}, 'recomendado')),
-      choice(direct, false, 'No, ejecutar directo', 'Se ejecuta sin mostrar nada antes. Solo en PCs tuyas.', () => setMode(modeOf(watch, true))))));
+      choice(!direct, false, t('run.ask'), t('run.ask_help'), () => setMode(modeOf(watch, false)),
+        h('span', {class:'tag'}, t('run.recommended'))),
+      choice(direct, false, t('run.direct'), t('run.direct_help'), () => setMode(modeOf(watch, true))))));
 
   // Resumen en lenguaje natural
-  const os = SHELL_INFO[shell].os + ' (' + SHELL_INFO[shell].name + ')';
-  const sentence = watch
-    ? 'En la PC con ' + os + ', la terminal se quedará esperando. Cada vez que guardes una versión nueva de este canal, ' +
-      (direct ? 'se ejecutará al instante, sin preguntar.' : 'te la mostrará y preguntará antes de ejecutarla.') + ' Para parar: Ctrl+C.'
-    : 'En la PC con ' + os + ' se ejecutará una vez la versión guardada' +
-      (direct ? ', sin preguntar.' : ', después de que confirmes con «s».') +
-      ' Para volver a ejecutar, repite la línea (↑ + Enter).';
+  const os = t('shell.' + shell + '_os') + ' (' + SHELL_INFO[shell].name + ')';
+  const sentence = t('run.sum_' + (watch ? 'watch' : 'once') + '_' + (direct ? 'direct' : 'ask'), {os});
   out.push(h('div', {class:'summary' + (watch && direct ? ' danger' : '')},
-    watch && direct ? h('b', null, '⚠ Cuidado: ') : null, sentence,
-    watch && direct ? ' Cualquiera que pueda editar este canal ejecutará código en esa PC mientras esté abierta.' : null));
+    watch && direct ? h('b', null, t('run.danger')) : null, sentence,
+    watch && direct ? t('run.danger_tail') : null));
 
   // La línea para pegar
   const box = h('div', {class:'q'},
-    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '4'), 'Copia esta línea y pégala en una terminal de la otra PC'));
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '4'), t('run.q4')));
   const inner = h('div', {class:'oneliner'});
-  if (state.dirty) inner.append(h('div', {class:'warn'}, 'Tienes cambios sin guardar: la otra PC ejecuta la versión guardada. Guarda primero (Ctrl+S).'));
+  if (state.dirty) inner.append(h('div', {class:'warn'}, t('run.dirty_warn')));
   if (state.onelinersErr) {
-    inner.append(h('div', {class:'hint'}, 'No se pudo cargar la línea: ' + state.onelinersErr + ' ',
-      h('button', {class:'btn btn-sm', onclick:() => loadOneliners(state.activeId)}, 'Reintentar')));
+    inner.append(h('div', {class:'hint'}, t('run.ol_err', {err:state.onelinersErr}),
+      h('button', {class:'btn btn-sm', onclick:() => loadOneliners(state.activeId)}, t('run.retry'))));
   } else if (!state.oneliners) {
-    inner.append(h('div', {class:'hint'}, 'Cargando…'));
+    inner.append(h('div', {class:'hint'}, t('app.loading')));
   } else if (!ol) {
-    inner.append(h('div', {class:'hint'}, 'No disponible para esta combinación.'));
+    inner.append(h('div', {class:'hint'}, t('run.unavailable')));
   } else {
-    const where = shell === 'bash' ? 'una terminal (bash/zsh)' : shell === 'powershell' ? 'PowerShell' : 'el Símbolo del sistema (cmd)';
     inner.append(
-      h('pre', {class:'code-box', title:'Clic para copiar', onclick:() => copyText(ol)}, ol),
+      h('pre', {class:'code-box', title:t('run.copy_title'), onclick:() => copyText(ol)}, ol),
       h('div', {class:'row'},
-        h('button', {class:'btn btn-accent', onclick:() => copyText(ol)}, '📋 Copiar oneliner'),
-        h('span', {class:'hint'}, 'Ábrelo en ' + where + ' de la otra PC, pega y pulsa Enter. No hace falta instalar nada.')),
+        h('button', {class:'btn btn-accent', onclick:() => copyText(ol)}, t('run.copy')),
+        h('span', {class:'hint'}, t('run.paste_help', {where:t('run.where_' + shell)}))),
       h('div', {class:'keynote'},
-        h('span', null, '🔑 La línea lleva la ', h('b', null, 'clave secreta de este canal'),
-          ' (', h('code', null, 'c=…'), '). Sin ella el servidor responde «no existe», así que nadie puede ejecutar ',
-          'ni ver el canal adivinando su nombre. Compártela solo con quien deba ejecutarlo.'),
-        h('button', {class:'btn btn-sm btn-danger w-only', onclick:rotateKey,
-          title:'Genera una clave nueva; las líneas ya pegadas dejan de funcionar'}, 'Cambiar clave')));
+        h('span', null, ...tn('run.key_note', {secret:h('b', null, t('run.key_secret')), c:h('code', null, 'c=…')})),
+        h('button', {class:'btn btn-sm btn-danger w-only', onclick:rotateKey, title:t('run.rotate_title')}, t('run.rotate'))));
   }
   box.append(inner);
   out.push(box);
@@ -945,21 +992,21 @@ function renderRunCtl(force = false){
   // Qué pasa después
   const last = state.runs[0];
   out.push(h('div', {class:'q'},
-    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '5'), 'Mira el resultado'),
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '5'), t('run.q5')),
     h('div', {class:'waiting'},
-      last ? h('span', null, 'Última salida: ', exitBadge(last.exit), ' de ', h('b', null, last.host || '?'), ' · ' + fmtAgo(last.at))
-           : [h('span', {class:'pulse'}), h('span', null, 'Esperando a que la otra PC lo ejecute… la salida aparecerá sola.')],
+      last ? h('span', null, ...tn('run.last', {badge:exitBadge(last.exit), host:h('b', null, last.host || '?'), ago:fmtAgo(last.at)}))
+           : [h('span', {class:'pulse'}), h('span', null, t('run.waiting'))],
       h('span', {class:'tab-sep'}),
-      h('button', {class:'btn btn-sm', onclick:() => setTab('out')}, 'Ver salidas →'))));
+      h('button', {class:'btn btn-sm', onclick:() => setTab('out')}, t('run.see_out')))));
 
   $('run-ctl').replaceChildren(...out);
 }
 
 function exitBadge(exit){
-  if (exit == null) return h('span', {class:'exit exit-unk', title:'Código de salida desconocido'}, '? desconocido');
+  if (exit == null) return h('span', {class:'exit exit-unk', title:t('exit.unknown_title')}, t('exit.unknown'));
   return exit === 0
-    ? h('span', {class:'exit exit-ok', title:'exit 0'}, '✓ Bien')
-    : h('span', {class:'exit exit-bad', title:'exit ' + exit}, '✗ Error · código ' + exit);
+    ? h('span', {class:'exit exit-ok', title:'exit 0'}, t('exit.ok'))
+    : h('span', {class:'exit exit-bad', title:'exit ' + exit}, t('exit.bad', {code:exit}));
 }
 
 // ── Render: paso 3 (salidas) ─────────────────────────────────────────────────
@@ -971,35 +1018,35 @@ function renderRuns(){
   if (state.isNew || !state.activeId) { box.replaceChildren(); return; }
 
   const rows = [h('div', {class:'runs-head'},
-    h('h3', null, 'Salidas' + (state.runsLoaded ? ' (' + state.runs.length + ')' : '')),
-    state.runs.length ? h('button', {class:'btn btn-danger btn-sm w-only', onclick:clearRuns}, 'Limpiar salidas') : null)];
-  rows.push(h('div', {class:'hint'}, 'Lo que imprimió el comando en cada PC donde se ejecutó. Las nuevas llegan solas; se guardan las últimas 10.'));
-  if (!state.runsLoaded) rows.push(h('div', {class:'hint'}, 'Cargando salidas…'));
+    h('h3', null, state.runsLoaded ? t('out.title_n', {n:state.runs.length}) : t('out.title')),
+    state.runs.length ? h('button', {class:'btn btn-danger btn-sm w-only', onclick:clearRuns}, t('out.clear')) : null)];
+  rows.push(h('div', {class:'hint'}, t('out.help')));
+  if (!state.runsLoaded) rows.push(h('div', {class:'hint'}, t('out.loading')));
   else if (!state.runs.length) rows.push(h('div', {class:'waiting', style:'margin-left:0'},
-    h('span', {class:'pulse'}), h('span', null, 'Todavía no hay salidas. Ejecuta el canal en otra PC y aparecerán aquí.'),
+    h('span', {class:'pulse'}), h('span', null, t('out.none')),
     h('span', {class:'tab-sep'}),
-    h('button', {class:'btn btn-sm', onclick:() => setTab('run')}, '← Cómo ejecutarlo')));
+    h('button', {class:'btn btn-sm', onclick:() => setTab('run')}, t('out.how'))));
 
   state.runs.forEach((r, i) => {
     const key = String(r.id);
     const open = state.openRuns.has(key);
     const meta = [
-      r.user ? 'usuario ' + r.user : null, r.shell,
-      r.rev != null ? 'versión ' + r.rev : null,
-      r.duration != null ? 'tardó ' + fmtDur(r.duration) : null,
+      r.user ? t('out.user', {user:r.user}) : null, r.shell,
+      r.rev != null ? t('out.rev', {rev:r.rev}) : null,
+      r.duration != null ? t('out.took', {dur:fmtDur(r.duration)}) : null,
     ].filter(x => x != null && x !== '').join(' · ');
     rows.push(h('div', {class:'run-item' + (i === 0 ? ' latest' : '')},
-      h('div', {class:'run-line', onclick:() => toggleRun(key), title: open ? 'Ocultar' : 'Mostrar la salida'},
+      h('div', {class:'run-line', onclick:() => toggleRun(key), title: t(open ? 'out.hide' : 'out.show')},
         h('span', {class:'chev'}, open ? '▾' : '▸'),
         exitBadge(r.exit),
         h('span', {class:'run-host'}, r.host || '?'),
         h('span', {class:'run-meta'}, meta),
         h('span', {class:'run-when', title:fmtDate(r.at)}, fmtAgo(r.at))),
       open ? h('div', {class:'run-detail'},
-        r.truncated ? h('div', {class:'hint'}, '(recortada — se guardan los últimos 256 KB)') : null,
-        h('pre', {class:'run-out'}, r.output || '(no imprimió nada)'),
+        r.truncated ? h('div', {class:'hint'}, t('out.truncated')) : null,
+        h('pre', {class:'run-out'}, r.output || t('out.empty')),
         h('div', {class:'row'},
-          h('button', {class:'btn btn-sm', onclick:() => copyText(r.output || '')}, 'Copiar salida'))) : null));
+          h('button', {class:'btn btn-sm', onclick:() => copyText(r.output || '')}, t('out.copy')))) : null));
   });
   box.replaceChildren(...rows);
 }
@@ -1026,7 +1073,7 @@ function markDirty(){
 }
 
 function confirmDiscard(){
-  return !state.dirty || confirm(DISCARD_MSG);
+  return !state.dirty || confirm(t('msg.discard'));
 }
 
 function resetActiveData(){
@@ -1099,7 +1146,7 @@ async function loadFull(id){
     renderToolbar();
     renderHist();
   } catch (e) {
-    if (state.activeId === id && e.status === 404) toast('Este canal ya no existe', true);
+    if (state.activeId === id && e.status === 404) toast(t('msg.channel_gone'), true);
   }
 }
 
@@ -1152,9 +1199,9 @@ async function save(){
         if (state.draftVer === ver) state.dirty = false;
       }
     }
-    toast(created ? 'Canal creado ✓ — ahora elige cómo ejecutarlo' : 'Guardado ✓');
+    toast(t(created ? 'msg.created' : 'msg.saved'));
   } catch (e) {
-    fail(e, 'No se pudo guardar');
+    fail(e, t('msg.save_fail'));
   } finally {
     state.saving = false;
     if (created) state.tab = 'run';
@@ -1172,7 +1219,7 @@ async function deletePaste(){
     return;
   }
   const id = state.activeId;
-  if (!id || !confirm('¿Eliminar el canal «' + (state.draft.title || id) + '» con sus salidas? Los oneliners que ya pegaste dejarán de funcionar.')) return;
+  if (!id || !confirm(t('msg.delete_confirm', {name:state.draft.title || id}))) return;
   try {
     await api(pasteUrl(id), {method:'DELETE'});
     state.pastes = state.pastes.filter(p => p.id !== id);
@@ -1181,8 +1228,8 @@ async function deletePaste(){
       state.activeId = null;
       selectFirst();
     } else renderSidebar();
-    toast('Canal eliminado');
-  } catch (e) { fail(e, 'No se pudo eliminar'); }
+    toast(t('msg.deleted'));
+  } catch (e) { fail(e, t('msg.delete_fail')); }
 }
 
 function restoreVersion(content){
@@ -1191,31 +1238,31 @@ function restoreVersion(content){
   $('code').value = state.draft.content;
   markDirty();
   setTab('cmd');
-  toast('Versión recuperada en el editor — guarda para usarla');
+  toast(t('msg.restored'));
 }
 
 async function purgeHistory(){
   if (denyRO()) return;
   const id = state.activeId;
-  if (!id || !confirm('¿Borrar todas las versiones anteriores? (útil si guardaste una contraseña o un secreto)')) return;
+  if (!id || !confirm(t('msg.purge_confirm'))) return;
   try {
     const p = await api(pasteUrl(id, '/history'), {method:'DELETE'});
     upsert(p, id);
     if (state.activeId === id) { state.full = p; if (state.tab === 'hist') state.tab = 'cmd'; }
-    toast('Versiones anteriores borradas');
+    toast(t('msg.purged'));
     renderSidebar(); renderToolbar(); renderStatus(); renderHist();
-  } catch (e) { fail(e, 'No se pudo borrar'); }
+  } catch (e) { fail(e, t('msg.purge_fail')); }
 }
 
 async function renameSlug(){
   if (denyRO()) return;
   const id = state.activeId;
   if (!id || state.isNew) return;
-  const v = prompt('Nombre del canal en las URLs (letras, números, - _).\nOjo: los oneliners que ya pegaste dejarán de funcionar.', id);
+  const v = prompt(t('msg.slug_prompt'), id);
   if (v == null) return;
   const slug = v.trim();
   if (!slug || slug === id) return;
-  if (!SLUG_RE.test(slug)) { toast('Nombre inválido: solo letras, números, - y _ (máx. 80)', true); return; }
+  if (!SLUG_RE.test(slug)) { toast(t('msg.slug_invalid'), true); return; }
   try {
     const p = await api(pasteUrl(id), {method:'PUT', body:{slug}});
     upsert(p, id);
@@ -1226,10 +1273,10 @@ async function renameSlug(){
       startPoll(p.id);
     }
     renderSidebar(); renderToolbar(); renderStatus();
-    toast('Ahora el canal se llama /' + p.id);
+    toast(t('msg.renamed', {slug:p.id}));
   } catch (e) {
-    if (e.status === 409) toast((e.message && e.message !== STATUS_MSG[409]) ? e.message : 'Ese nombre ya está en uso', true);
-    else fail(e, 'No se pudo cambiar el nombre');
+    if (e.status === 409) toast((e.message && e.message !== statusMsg(409)) ? e.message : t('msg.slug_taken'), true);
+    else fail(e, t('msg.rename_fail'));
   }
 }
 
@@ -1247,19 +1294,19 @@ async function setShell(sh){
     renderSidebar();
   } catch (e) {
     if (state.activeId === id && state.draft.shell === sh) { state.draft.shell = prev; renderRunCtl(); }
-    fail(e, 'No se pudo guardar el sistema');
+    fail(e, t('msg.shell_fail'));
   }
 }
 
 async function rotateKey(){
   if (denyRO()) return;
   const id = state.activeId;
-  if (!id || !confirm('¿Cambiar la clave de este canal?\n\nLas líneas que ya pegaste en otras PCs (también las que están en modo «cada vez que guardes») dejarán de funcionar y tendrás que copiar la nueva.')) return;
+  if (!id || !confirm(t('msg.rotate_confirm'))) return;
   try {
     const p = await api(pasteUrl(id, '/key'), {method:'POST'});
     if (state.activeId === id) { state.full = Object.assign({}, state.full || {}, p); loadOneliners(id); }
-    toast('Clave cambiada — copia la línea nueva');
-  } catch (e) { fail(e, 'No se pudo cambiar la clave'); }
+    toast(t('msg.rotated'));
+  } catch (e) { fail(e, t('msg.rotate_fail')); }
 }
 
 function setMode(m){
@@ -1277,15 +1324,15 @@ function toggleRun(key){
 async function clearRuns(){
   if (denyRO()) return;
   const id = state.activeId;
-  if (!id || !confirm('¿Borrar todas las salidas de este canal?')) return;
+  if (!id || !confirm(t('msg.clear_confirm'))) return;
   try {
     await api(pasteUrl(id, '/runs'), {method:'DELETE'});
     if (state.activeId === id) { state.runs = []; state.openRuns.clear(); }
     const p = findPaste(id);
     if (p) { p.last_run = null; p.runs_count = 0; }
     renderSidebar(); renderRuns();
-    toast('Salidas borradas');
-  } catch (e) { fail(e, 'No se pudieron borrar las salidas'); }
+    toast(t('msg.cleared'));
+  } catch (e) { fail(e, t('msg.clear_fail')); }
 }
 
 // ── Live runs (long-poll) ────────────────────────────────────────────────────
@@ -1353,7 +1400,7 @@ function onNewRuns(id, runs){
   // Si estabas esperando en «Ejecutar», salta a las salidas; si no, marca la pestaña.
   if (state.tab === 'run') state.tab = 'out';
   else if (state.tab !== 'out') state.unread += fresh.length;
-  toast('Nueva salida de ' + (n.host || '?') + (n.exit === 0 ? ' ✓' : ' (código ' + (n.exit == null ? '?' : n.exit) + ')'), n.exit != null && n.exit !== 0);
+  toast(t(n.exit === 0 ? 'msg.new_run_ok' : 'msg.new_run_bad', {host:n.host || '?', code:n.exit == null ? '?' : n.exit}), n.exit != null && n.exit !== 0);
   renderSidebar();
   renderRuns();
 }
@@ -1362,17 +1409,15 @@ function onNewRuns(id, runs){
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 const isVer = () => location.pathname.replace(/\/+$/, '') === '/ver';
 
-const ROLE_INFO = {
-  viewer: {label:'Lector', icon:'👁', help:'Ve los canales y sus salidas y copia los oneliners. No puede cambiar nada.'},
-  editor: {label:'Editor', icon:'✏️', help:'Además crea, edita y borra comandos y salidas.'},
-  admin:  {label:'Admin',  icon:'🛡', help:'Además decide quién entra, con qué rol, y puede quitar accesos.'},
-};
-const roleLabel = r => (ROLE_INFO[r] || {label:r}).label;
+const ROLE_ICON = {viewer:'👁', editor:'✏️', admin:'🛡'};
+const ROLES = Object.keys(ROLE_ICON);
+const roleLabel = r => t('role.' + r);
+const roleHelp = r => t('role.' + r + '_help');
 
 function roleSelect(value, onchange, id){
-  return h('select', {class:'role-select', id, title:'Qué podrá hacer esta persona',
+  return h('select', {class:'role-select', id, title:t('role.select_title'),
                       onchange: onchange ? e => onchange(e.target.value) : null},
-    Object.entries(ROLE_INFO).map(([k, i]) => h('option', {value:k, selected: k === value}, i.icon + ' ' + i.label)));
+    ROLES.map(k => h('option', {value:k, selected: k === value}, ROLE_ICON[k] + ' ' + roleLabel(k))));
 }
 
 function showLogin(){
@@ -1385,48 +1430,49 @@ function showLogin(){
 
 function loginCard(...kids){
   $('root').replaceChildren(h('div', {class:'login-wrap'},
-    h('div', {class:'login-card'}, h('div', {class:'logo'}, 're', h('span', null, 'lay')), ...kids)));
+    h('div', {class:'login-card'},
+      h('div', {class:'login-top'}, h('div', {class:'logo'}, 're', h('span', null, 'lay')), langPicker()), ...kids)));
 }
 
 async function accessScreen(msg){
   let me = {status:'none'};
   try {
-    const r = await fetch('/api/access/me', {cache:'no-store', credentials:'same-origin'});
+    const r = await fetch('/api/access/me', {cache:'no-store', credentials:'same-origin', headers:{'X-Relay-Lang':LOCALE}});
     me = await r.json();
   } catch { /* sin red: se muestra el formulario */ }
   if (me.status === 'pending') return waitingScreen(me);
-  drawAccess(me.status === 'denied' ? 'Tu solicitud de acceso fue rechazada.' : msg);
+  drawAccess(me.status === 'denied' ? t('login.denied') : msg);
 }
 
 function drawAccess(msg){
   state.accessWait = null;
-  const name = h('input', {id:'req-name', placeholder:'Tu nombre (p. ej. «Ana · portátil»)', maxlength:'40', autocomplete:'name'});
-  const reqBtn = h('button', {class:'btn btn-accent', type:'submit'}, 'Pedir acceso');
-  const tok = h('input', {id:'tok-input', type:'password', placeholder:'Pega aquí el token o la invitación', autocomplete:'current-password'});
+  const name = h('input', {id:'req-name', placeholder:t('login.name_ph'), maxlength:'40', autocomplete:'name'});
+  const reqBtn = h('button', {class:'btn btn-accent', type:'submit'}, t('login.request'));
+  const tok = h('input', {id:'tok-input', type:'password', placeholder:t('login.token_ph'), autocomplete:'current-password'});
   const tokErr = h('p', {class:'login-msg login-err', hidden:true});
   loginCard(
-    h('h1', {class:'login-title'}, 'Entrar a Relay'),
+    h('h1', {class:'login-title'}, t('login.title')),
     msg ? h('p', {class:'login-msg login-err'}, msg) : null,
-    h('p', {class:'login-msg'}, 'Pide acceso y un administrador te aceptará y elegirá qué puedes hacer: ',
-      h('b', null, 'ver'), ', ', h('b', null, 'editar'), ' o ', h('b', null, 'administrar'), '.'),
+    h('p', {class:'login-msg'}, ...tn('login.intro', {view:h('b', null, t('login.view')),
+      edit:h('b', null, t('login.edit')), admin:h('b', null, t('login.admin'))})),
     h('form', {id:'req-form', onsubmit: async e => {
         e.preventDefault();
         reqBtn.disabled = true;
         try {
           const r = await fetch('/api/access', {method:'POST', credentials:'same-origin', cache:'no-store',
-            headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: name.value.trim()})});
+            headers:{'Content-Type':'application/json', 'X-Relay-Lang':LOCALE}, body: JSON.stringify({name: name.value.trim()})});
           const d = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
           if (d.status === 'approved') { location.reload(); return; }
           waitingScreen(d);
         } catch (err) {
           reqBtn.disabled = false;
-          toast('No se pudo enviar la solicitud: ' + err.message, true);
+          toast(t('login.req_fail', {err:err.message}), true);
         }
       }},
       name, reqBtn),
     h('details', {class:'login-alt'},
-      h('summary', null, '¿Te dieron un token o una invitación?'),
+      h('summary', null, t('login.alt')),
       h('form', {id:'tok-form', onsubmit: async e => {
           e.preventDefault();
           const v = tok.value.trim();
@@ -1437,42 +1483,41 @@ function drawAccess(msg){
             const r = await fetch('/api/config', {cache:'no-store', headers:{'X-Token': v}});
             role = (await r.json()).role;
           } catch { /* sin red */ }
-          if (role === 'none') { tokErr.textContent = 'Ese token no es válido (o la invitación fue revocada).'; tokErr.hidden = false; return; }
+          if (role === 'none') { tokErr.textContent = t('login.token_bad'); tokErr.hidden = false; return; }
           state.dirty = false;
           location.href = '/?k=' + encodeURIComponent(v);
         }},
         tok, tokErr,
-        h('button', {class:'btn', type:'submit'}, 'Entrar con el token'))));
+        h('button', {class:'btn', type:'submit'}, t('login.token_btn')))));
   name.focus();
 }
 
 async function waitingScreen(d){
   const mine = state.accessWait = {};
   loginCard(
-    h('h1', {class:'login-title'}, 'Solicitud enviada'),
-    h('p', {class:'login-msg'}, 'Dile este código a quien administra Relay, para que compruebe que eres tú:'),
+    h('h1', {class:'login-title'}, t('wait.title')),
+    h('p', {class:'login-msg'}, t('wait.code_help')),
     h('div', {class:'access-code'}, d.code),
     h('p', {class:'login-msg'}, h('span', {class:'pulse', style:'display:inline-block;margin-right:8px'}),
-      'Esperando a que te acepten… esta página se abrirá sola.'),
-    h('button', {class:'btn', onclick:() => drawAccess()}, 'Tengo un token, usarlo en su lugar'));
+      t('wait.waiting')),
+    h('button', {class:'btn', onclick:() => drawAccess()}, t('wait.use_token')));
   while (state.accessWait === mine) {
     let me;
     try {
-      const r = await fetch('/api/access/me?wait=25', {cache:'no-store', credentials:'same-origin'});
+      const r = await fetch('/api/access/me?wait=25', {cache:'no-store', credentials:'same-origin', headers:{'X-Relay-Lang':LOCALE}});
       me = await r.json();
     } catch { await sleepMs(3000); continue; }
     if (state.accessWait !== mine) return;
     if (me.status === 'approved') { location.reload(); return; }
-    if (me.status === 'denied') return drawAccess('Tu solicitud de acceso fue rechazada.');
-    if (me.status !== 'pending') return drawAccess('La solicitud caducó o fue retirada; puedes pedir acceso de nuevo.');
+    if (me.status === 'denied') return drawAccess(t('login.denied'));
+    if (me.status !== 'pending') return drawAccess(t('login.expired'));
   }
 }
 
 // ── Tu rol (insignia en la barra superior) ───────────────────────────────────
 function denyRO(){
   if (!state.readOnly) return false;
-  toast(isVer() ? 'Vista de solo lectura — abre la web normal para editar'
-                : 'Tu rol es Lector: solo puedes ver. Pide a un admin el rol Editor.', true);
+  toast(t(isVer() ? 'ro.ver_toast' : 'ro.viewer_toast'), true);
   return true;
 }
 
@@ -1485,17 +1530,16 @@ function applyRole(){
     $('lang').disabled = true;
     $('slug').title = '';
   }
-  const role = c.role || 'viewer';
-  const info = ROLE_INFO[role] || ROLE_INFO.viewer;
+  const role = ROLES.includes(c.role) ? c.role : 'viewer';
   const name = c.me && c.me.name;
   const badge = isVer()
-    ? h('span', {class:'ro-badge', title:'Esta dirección (/ver) siempre es de solo lectura'}, '👁 Vista de solo lectura')
+    ? h('span', {class:'ro-badge', title:t('badge.ver_title')}, t('badge.ver'))
     : h('span', {class:'role-badge role-' + role + (state.readOnly ? ' ro-badge' : ''),
-                 title: (name ? name + ' — ' : '') + info.label + ': ' + info.help},
-        info.icon + ' ' + (name ? name + ' · ' : '') + info.label + (state.readOnly ? ' · solo puedes ver' : ''));
+                 title: (name ? name + ' — ' : '') + roleLabel(role) + ': ' + roleHelp(role)},
+        ROLE_ICON[role] + ' ' + (name ? name + ' · ' : '') + roleLabel(role) + (state.readOnly ? t('badge.ro_suffix') : ''));
   const extra = [];
-  if (isVer() && c.can_write) extra.push(h('a', {class:'btn', href:'/'}, 'Editar'));
-  if (!isVer() && role !== 'admin') extra.push(h('button', {class:'btn btn-sm', onclick:showLogin, title:'Entrar con otro token o invitación'}, 'Cambiar'));
+  if (isVer() && c.can_write) extra.push(h('a', {class:'btn', href:'/'}, t('badge.edit')));
+  if (!isVer() && role !== 'admin') extra.push(h('button', {class:'btn btn-sm', onclick:showLogin, title:t('badge.change_title')}, t('badge.change')));
   $('whoami').replaceChildren(badge, ...extra);
   $('btn-people').hidden = !state.isAdmin;
 }
@@ -1514,7 +1558,7 @@ async function accessLoop(){
       state.access = d.requests || [];
       for (const a of state.access) {
         if (a.status === 'pending' && !seen.has(a.id) && !first)
-          toast((a.name || 'Alguien') + ' pide acceso (código ' + a.code + ') — ábrelo en 👥 Personas');
+          toast(t('people.new_request', {name:a.name || t('people.someone'), code:a.code}));
         seen.add(a.id);
       }
       renderAccessPanel();
@@ -1533,52 +1577,53 @@ function renderAccessPanel(){
   const badge = $('people-badge');
   badge.hidden = !pend.length;
   badge.textContent = pend.length;
-  $('btn-people').title = pend.length ? plural(pend.length, 'persona espera', 'personas esperan') + ' tu aprobación' : 'Quién tiene acceso y con qué rol';
+  $('btn-people').title = pend.length ? t('people.btn_title_pending', {n:pend.length}) : t('people.btn_title');
   const who = a => h('div', {class:'who'},
-    h('b', null, a.name || 'Sin nombre'),
-    h('small', null, [a.kind === 'invite' ? 'invitación' : 'pidió acceso', a.ip,
-      a.status === 'approved' ? (a.last_seen ? 'visto ' + fmtAgo(a.last_seen) : 'aún no ha entrado') : fmtAgo(a.created)]
+    h('b', null, a.name || t('people.no_name')),
+    h('small', null, [t(a.kind === 'invite' ? 'people.via_invite' : 'people.via_request'), a.ip,
+      a.status === 'approved' ? (a.last_seen ? t('people.seen', {ago:fmtAgo(a.last_seen)}) : t('people.never_seen')) : fmtAgo(a.created)]
       .filter(Boolean).join(' · ')));
 
-  $('pend-title').textContent = 'Esperando aprobación' + (pend.length ? ' (' + pend.length + ')' : '');
+  $('pend-title').textContent = pend.length ? t('people.pending_n', {n:pend.length}) : t('people.pending');
   $('access-pending').replaceChildren(...(pend.length ? pend.map(a => {
     const sel = roleSelect('viewer');
     return h('div', {class:'access-item pending', title: a.ua || ''},
       who(a),
-      h('span', {class:'access-code-sm', title:'Pide a esa persona que te diga su código: debe coincidir'}, a.code),
-      h('label', {class:'row', style:'gap:6px'}, 'como', sel),
-      h('button', {class:'btn btn-sm btn-accent', onclick:() => decideAccess(a.id, 'approve', sel.value)}, 'Aceptar'),
-      h('button', {class:'btn btn-sm btn-danger', onclick:() => decideAccess(a.id, 'deny')}, 'Rechazar'));
-  }) : [h('p', {class:'hint'}, 'Nadie está esperando. Quien abra Relay sin acceso podrá pedirlo y aparecerá aquí.')]));
+      h('span', {class:'access-code-sm', title:t('people.code_title')}, a.code),
+      h('label', {class:'row', style:'gap:6px'}, t('people.as'), sel),
+      h('button', {class:'btn btn-sm btn-accent', onclick:() => decideAccess(a.id, 'approve', sel.value)}, t('people.accept')),
+      h('button', {class:'btn btn-sm btn-danger', onclick:() => decideAccess(a.id, 'deny')}, t('people.reject')));
+  }) : [h('p', {class:'hint'}, t('people.none_pending'))]));
 
-  $('list-title').textContent = 'Con acceso (' + ok.length + ')';
+  $('list-title').textContent = t('people.list_n', {n:ok.length});
   $('access').replaceChildren(
     h('div', {class:'access-item me'},
-      h('div', {class:'who'}, h('b', null, state.config && state.config.me && state.config.me.name ? state.config.me.name + ' (tú)' : 'Tú'),
-        h('small', null, state.config && state.config.me && state.config.me.kind === 'token' ? 'token maestro de la consola del servidor' : 'tu sesión')),
-      h('span', {class:'role-badge role-admin'}, '🛡 Admin')),
+      h('div', {class:'who'}, h('b', null, state.config && state.config.me && state.config.me.name
+          ? t('people.you_name', {name:state.config.me.name}) : t('people.you')),
+        h('small', null, t(state.config && state.config.me && state.config.me.kind === 'token' ? 'people.master' : 'people.session'))),
+      h('span', {class:'role-badge role-admin'}, ROLE_ICON.admin + ' ' + roleLabel('admin'))),
     ...ok.map(a => h('div', {class:'access-item', title: a.ua || ''},
       who(a),
       roleSelect(a.role || 'viewer', r => changeRole(a, r)),
-      h('button', {class:'btn btn-sm btn-danger', onclick:() => revokeAccess(a)}, 'Quitar acceso'))));
+      h('button', {class:'btn btn-sm btn-danger', onclick:() => revokeAccess(a)}, t('people.revoke')))));
 }
 
 async function decideAccess(id, action, role){
   try {
     await api('/api/access/' + id + '/' + action, {method:'POST', body: action === 'approve' ? {role} : undefined});
-    toast(action === 'approve' ? 'Aceptado como ' + roleLabel(role) : 'Solicitud rechazada');
-  } catch (e) { fail(e, 'No se pudo decidir la solicitud'); }
+    toast(action === 'approve' ? t('people.accepted', {role:roleLabel(role)}) : t('people.rejected'));
+  } catch (e) { fail(e, t('people.decide_fail')); }
 }
 
 async function changeRole(a, role){
-  try { await api('/api/access/' + a.id, {method:'PUT', body:{role}}); toast((a.name || '#' + a.id) + ' ahora es ' + roleLabel(role)); }
-  catch (e) { fail(e, 'No se pudo cambiar el rol'); renderAccessPanel(); }
+  try { await api('/api/access/' + a.id, {method:'PUT', body:{role}}); toast(t('people.role_changed', {name:a.name || '#' + a.id, role:roleLabel(role)})); }
+  catch (e) { fail(e, t('people.role_fail')); renderAccessPanel(); }
 }
 
 async function revokeAccess(a){
-  if (!confirm('¿Quitar el acceso a ' + (a.name || a.ip || '#' + a.id) + '? Dejará de ver Relay al momento.')) return;
-  try { await api('/api/access/' + a.id, {method:'DELETE'}); toast('Acceso quitado'); }
-  catch (e) { fail(e, 'No se pudo quitar el acceso'); }
+  if (!confirm(t('people.revoke_confirm', {name:a.name || a.ip || '#' + a.id}))) return;
+  try { await api('/api/access/' + a.id, {method:'DELETE'}); toast(t('people.revoked')); }
+  catch (e) { fail(e, t('people.revoke_fail')); }
 }
 
 async function createInvite(e){
@@ -1590,13 +1635,12 @@ async function createInvite(e){
     const d = await api('/api/invites', {method:'POST', body:{name, role}});
     $('inv-name').value = '';
     $('inv-result').replaceChildren(h('div', {class:'invite-box'},
-      h('p', null, '✓ Invitación para ', h('b', null, d.name), ' como ', h('b', null, roleLabel(d.role)),
-        '. Envíale este enlace: al abrirlo entra directamente.'),
-      h('pre', {class:'code-box', onclick:() => copyText(d.url), title:'Clic para copiar'}, d.url),
+      h('p', null, ...tn('people.invite_done', {name:h('b', null, d.name), role:h('b', null, roleLabel(d.role))})),
+      h('pre', {class:'code-box', onclick:() => copyText(d.url), title:t('run.copy_title')}, d.url),
       h('div', {class:'row'},
-        h('button', {class:'btn btn-sm btn-accent', onclick:() => copyText(d.url)}, '📋 Copiar enlace'),
-        h('span', {class:'hint'}, 'Solo se muestra ahora. Es personal: si se pierde o se filtra, quita ese acceso y crea otro.'))));
-  } catch (err) { fail(err, 'No se pudo crear la invitación'); }
+        h('button', {class:'btn btn-sm btn-accent', onclick:() => copyText(d.url)}, t('people.invite_copy')),
+        h('span', {class:'hint'}, t('people.invite_once')))));
+  } catch (err) { fail(err, t('people.invite_fail')); }
 }
 
 function openPeople(){
@@ -1619,7 +1663,8 @@ function bindEvents(){
   $('people-close').addEventListener('click', () => $('people').close());
   $('invite-form').addEventListener('submit', createInvite);
   $('inv-role-slot').replaceWith(roleSelect('viewer', null, 'inv-role'));
-  $('roles').replaceChildren(...Object.values(ROLE_INFO).map(i => h('div', null, h('b', null, i.icon + ' ' + i.label), i.help)));
+  $('roles').replaceChildren(...ROLES.map(k => h('div', null, h('b', null, ROLE_ICON[k] + ' ' + roleLabel(k)), roleHelp(k))));
+  $('lang-slot').replaceWith(langPicker());
 
   $('title').addEventListener('input', e => { state.draft.title = e.target.value; markDirty(); });
   $('title').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('code').focus(); } });
@@ -1654,9 +1699,10 @@ function bindEvents(){
 }
 
 async function init(){
+  await loadI18n();
   bindEvents();
   renderAll();
-  renderWelcome('Cargando…');
+  renderWelcome(t('app.loading'));
   try {
     state.config = await api('/api/config');
     if (state.config.role === 'none') { showLogin(); return; }
@@ -1674,8 +1720,8 @@ async function init(){
     sortPastes();
     selectFirst();
   } catch (e) {
-    fail(e, 'No se pudieron cargar los canales');
-    renderWelcome('No se pudieron cargar los canales — ¿el servidor está encendido?');
+    fail(e, t('msg.load_fail'));
+    renderWelcome(t('msg.load_fail_long'));
   }
 }
 

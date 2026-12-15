@@ -1,347 +1,394 @@
 # Relay
 
-**Manda comandos a cualquier PC de tu red con un solo oneliner, y recibe la salida de
-vuelta.** Todo por HTTP: sin SSH, sin agentes, sin servicios que configurar, sin instalar
-nada en las otras PCs.
+**English** · [Español](README.es.md)
 
-1. Escribes el comando en la web de Relay (cada comando guardado es un **canal**).
-2. En la otra PC pegas **una vez** el oneliner del canal (bash, PowerShell o cmd).
-3. Se ejecuta la versión guardada y **la salida vuelve sola** a la web.
-4. Siguiente iteración: editas, guardas y en la otra PC **↑ + Enter**. Con el modo
-   **watch**, ni eso: solo confirmas con `s`.
+**Send commands to any PC on your network with a single one-liner, and get the output
+back.** All over HTTP: no SSH, no agents, no services to configure, nothing to install on
+the other PCs.
 
-Y tu IA puede hacer lo mismo: escribe comandos en un canal, tú los confirmas en la otra
-PC y ella lee la salida.
+1. Write the command in Relay's web UI (each saved command is a **channel**).
+2. On the other PC, paste the channel's one-liner **once** (bash, PowerShell or cmd).
+3. The saved version runs and **the output comes back by itself** to the web UI.
+4. Next iteration: edit, save, and on the other PC press **↑ + Enter**. In **watch**
+   mode not even that: you just confirm with `y`.
 
-![Relay: paso «Ejecutar en otra PC» con las tres preguntas y el oneliner listo para copiar](docs/img/ejecutar.png)
+And your AI can do the same: it writes commands into a channel, you confirm them on the
+other PC and it reads the output.
 
-## Así se ve
+![Relay: the “Run on another PC” step with its three questions and the one-liner ready to copy](docs/img/en/run.png)
 
-Cada canal se trabaja en tres pasos: **1 · Comando**, **2 · Ejecutar en otra PC** y
-**3 · Salidas**. La barra lateral dice en palabras cómo fue la última ejecución de cada uno.
+## What it looks like
+
+Each channel is worked in three steps: **1 · Command**, **2 · Run on another PC** and
+**3 · Outputs**. The sidebar says in plain words how each channel's last run went.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/img/comando.png" alt="Paso 1: el editor del comando"/></td>
-<td width="50%"><img src="docs/img/salidas.png" alt="Paso 3: salida correcta del portátil"/></td>
+<td width="50%"><img src="docs/img/en/command.png" alt="Step 1: the command editor"/></td>
+<td width="50%"><img src="docs/img/en/outputs.png" alt="Step 3: a successful output from the laptop"/></td>
 </tr>
 <tr>
-<td><b>1 · Comando.</b> Escribes el comando o script; <code>Ctrl+S</code> guarda una versión nueva.</td>
-<td><b>3 · Salidas.</b> Lo que imprimió cada PC, con equipo, usuario, duración y resultado. Llegan solas.</td>
+<td><b>1 · Command.</b> Write the command or script; <code>Ctrl+S</code> saves a new version.</td>
+<td><b>3 · Outputs.</b> What each PC printed, with machine, user, duration and result. They arrive by themselves.</td>
 </tr>
 <tr>
-<td><img src="docs/img/fallo.png" alt="Una ejecución que falló, con su código de error"/></td>
-<td><img src="docs/img/personas.png" alt="Panel Personas: aprobar con un rol, invitar y cambiar roles"/></td>
+<td><img src="docs/img/en/failure.png" alt="A failed run with its exit code"/></td>
+<td><img src="docs/img/en/people.png" alt="People panel: approve with a role, invite and change roles"/></td>
 </tr>
 <tr>
-<td><b>Errores a la vista.</b> Punto rojo en la lista, código de salida y el mensaje completo.</td>
-<td><b>Personas.</b> Apruebas solicitudes eligiendo el rol (lector, editor o admin), invitas con un enlace y cambias roles.</td>
+<td><b>Errors in plain sight.</b> Red dot in the list, exit code and the full message.</td>
+<td><b>People.</b> Approve requests choosing the role (viewer, editor or admin), invite with a link and change roles.</td>
 </tr>
 <tr>
-<td><img src="docs/img/acceso.png" alt="Pantalla de entrada: pedir acceso o usar un token"/></td>
-<td><p align="center"><img src="docs/img/movil.png" alt="Relay en el móvil" width="220"/></p></td>
+<td><img src="docs/img/en/signin.png" alt="Sign-in screen: request access or use a token"/></td>
+<td><p align="center"><img src="docs/img/en/mobile.png" alt="Relay on a phone" width="220"/></p></td>
 </tr>
 <tr>
-<td><b>Entrar.</b> Quien no tiene acceso lo pide con su nombre; si le diste una invitación o un token, lo pega.</td>
-<td><b>Móvil.</b> La misma web, adaptada a pantallas pequeñas.</td>
+<td><b>Sign in.</b> Whoever has no access asks for it with their name; if you gave them an invitation or a token, they paste it.</td>
+<td><b>Mobile.</b> The same web UI, adapted to small screens.</td>
 </tr>
 </table>
 
-<sub>Capturas con datos de ejemplo; se regeneran con <code>python3 docs/capturas.py</code>
-(necesita Chromium).</sub>
+<sub>Screenshots with demo data; regenerate them with <code>python3 docs/capturas.py</code>
+(needs Chromium).</sub>
 
 ---
 
-## Inicio rápido
+## Quick start
 
-### Opción A: que lo instale tu IA (Claude Code u otro agente)
+### Option A: let your AI install it (Claude Code or another agent)
 
-Dile literalmente:
+Tell it, literally:
 
-> Instálame Relay y su skill: `ZeroCode0c/relay`
+> Install Relay and its skill for me: `ZeroCode0c/relay`
 
-Siguiendo la sección [Para agentes de IA](#para-agentes-de-ia-instalación) de este
-README, la IA lo clona en `~/WS/bin/relay`, enlaza la skill y el comando `relay`. Luego:
+Following the [For AI agents](#for-ai-agents-installation) section of this README, the
+AI clones it into `~/WS/bin/relay` and links the skill and the `relay` command. Then:
 
-> Arranca Relay
+> Start Relay
 
-> Ejecuta `df -h` en mi portátil usando Relay
+> Run `df -h` on my laptop using Relay
 
-La primera vez te dará un oneliner **watch** para pegar en el portátil; desde ahí, cada
-comando que mande la IA te pedirá confirmación (`s`) en esa PC y ella verá la salida.
+The first time it will give you a **watch** one-liner to paste on the laptop; from then
+on, every command the AI sends asks for your confirmation (`y`) on that PC and the AI
+sees the output.
 
-### Opción B: a mano (3 comandos)
+### Option B: by hand (3 commands)
 
 ```bash
-gh repo clone ZeroCode0c/relay ~/WS/bin/relay     # o git clone https://github.com/ZeroCode0c/relay ~/WS/bin/relay
+gh repo clone ZeroCode0c/relay ~/WS/bin/relay     # or git clone https://github.com/ZeroCode0c/relay ~/WS/bin/relay
 ~/WS/bin/relay/install.sh
 relay serve
 ```
 
-Abre la URL `http://IP:5000/?k=TOKEN` que imprime y listo.
+Open the `http://IP:5000/?k=TOKEN` URL it prints and you're done. The console uses your
+system language (`LANG`); force one with `RELAY_LANG=en relay serve`.
 
-> **Ubicación:** Relay se instala en **`~/WS/bin/relay`**, la convención de este
-> sistema; la skill y la documentación asumen esa ruta. Otra ruta funciona
-> (`RELAY_DIR=/ruta ./install.sh`), pero no es la recomendada.
+> **Location:** Relay is installed in **`~/WS/bin/relay`**, this system's convention;
+> the skill and the docs assume that path. Another path works
+> (`RELAY_DIR=/path ./install.sh`), but isn't recommended.
 
-Requisitos en el servidor: `python3` (≥ 3.8), `curl` y `git` o `gh`. **Sin
-dependencias:** el servidor usa solo la librería estándar de Python (sin venv ni pip).
-En las PCs destino: nada (bash + curl, PowerShell, o cmd de Windows 10+).
+Server requirements: `python3` (≥ 3.8), `curl` and `git` or `gh`. **No dependencies:**
+the server uses only Python's standard library (no venv, no pip). On the target PCs:
+nothing (bash + curl, PowerShell, or Windows 10+ cmd).
 
 ---
 
-## Para agentes de IA (instalación)
+## For AI agents (installation)
 
-Si el usuario te pide instalar Relay o su skill, sigue estos pasos exactos:
+If the user asks you to install Relay or its skill, follow these exact steps:
 
-1. Si `~/WS/bin/relay/app.py` no existe, clona:
+1. If `~/WS/bin/relay/app.py` doesn't exist, clone:
    `gh repo clone ZeroCode0c/relay ~/WS/bin/relay`
-   (o `git clone https://github.com/ZeroCode0c/relay ~/WS/bin/relay`).
-2. Ejecuta `~/WS/bin/relay/install.sh`. Es idempotente; comprueba `python3` y enlaza
-   `~/.claude/skills/relay-remote` y `~/.local/bin/relay`. No instala dependencias
-   (no hay ninguna).
-3. Comprueba: `~/WS/bin/relay/bin/relay help` debe mostrar la ayuda.
-4. Para arrancar el servidor (solo si el usuario lo pide): `relay serve` en segundo
-   plano. Dale al usuario la URL `…/?k=TOKEN` que imprime.
-5. Para ejecutar comandos remotos, lee y sigue
+   (or `git clone https://github.com/ZeroCode0c/relay ~/WS/bin/relay`).
+2. Run `~/WS/bin/relay/install.sh`. It's idempotent; it checks `python3` and links
+   `~/.claude/skills/relay-remote` and `~/.local/bin/relay`. It installs no dependencies
+   (there are none).
+3. Check: `~/WS/bin/relay/bin/relay help` must print the help.
+4. To start the server (only if the user asks): `relay serve` in the background. Give
+   the user the `…/?k=TOKEN` URL it prints.
+5. To run remote commands, read and follow
    `~/WS/bin/relay/skills/relay-remote/SKILL.md`.
 
-No instales en otra ruta salvo que el usuario lo pida.
+Don't install to another path unless the user asks.
 
 ---
 
-## Arranque
+## Starting
 
 ```bash
-relay serve                 # = python3 ~/WS/bin/relay/app.py   (sin dependencias)
+relay serve                 # = python3 ~/WS/bin/relay/app.py   (no dependencies)
 ```
 
 ```
 🚀  Relay
    local:   http://localhost:5000/?k=TOKEN
-   red:     http://192.168.x.y:5000/?k=TOKEN
-   ver:     http://192.168.x.y:5000/ver   (siempre solo lectura, para cualquier rol)
-   token:   TOKEN   (en .relay-token; bórralo para generar otro)
+   lan:     http://192.168.x.y:5000/?k=TOKEN
+   view:    http://192.168.x.y:5000/ver   (always read-only, for any role)
+   token:   TOKEN   (in .relay-token; delete it to generate another)
 ```
 
-Abre la URL con `?k=TOKEN` una vez: el navegador guarda una cookie y el token desaparece
-de la barra de direcciones. El token es **estable** (se guarda en `.relay-token`).
+Open the URL with `?k=TOKEN` once: the browser keeps a cookie and the token disappears
+from the address bar. The token is **stable** (stored in `.relay-token`).
 
-## Acceso: personas y roles
+## Access: people and roles
 
-Relay usa **roles**, como GitHub o Google Docs. Cada persona tiene uno, lo elige un admin
-y se puede cambiar o quitar cuando quieras:
+Relay uses **roles**, like GitHub or Google Docs. Each person has one, chosen by an admin,
+and you can change or remove it whenever you want:
 
-| Rol | Qué puede hacer |
+| Role | What they can do |
 |---|---|
-| 👁 **Lector** | Ver canales, comandos, historial y salidas; copiar los oneliners |
-| ✏️ **Editor** | Lo anterior y además crear, editar y borrar comandos, salidas y claves de canal |
-| 🛡 **Admin** | Lo anterior y además aprobar solicitudes, invitar, cambiar roles y quitar accesos |
+| 👁 **Viewer** | See channels, commands, history and outputs; copy the one-liners |
+| ✏️ **Editor** | All of the above, plus create, edit and delete commands, outputs and channel keys |
+| 🛡 **Admin** | All of the above, plus approve requests, invite, change roles and remove access |
 
-Hay **dos maneras de entrar**, y las dos acaban en un rol que decide un admin:
+There are **two ways in**, and both end in a role decided by an admin:
 
-1. **Pedir acceso.** Quien abre la web sin acceso escribe su nombre y pulsa
-   **Pedir acceso**. Le aparece un código de 4 caracteres y espera. Tú lo ves con el
-   mismo código y eliges su rol al aceptar:
-   - en la web: botón **👥 Personas** de la barra superior (con un aviso del número de
-     personas esperando);
-   - en la consola del servidor (`🔔 Relay: solicitud de acceso #3 · código K7QM …`);
-   - con `relay access` (`relay access ok 3 editor`, `relay access no 3`).
+1. **Request access.** Whoever opens the web UI without access types their name and
+   clicks **Request access**. They get a 4-character code and wait. You see the request
+   with the same code and choose their role when accepting:
+   - in the web UI: the **👥 People** button in the top bar (with a badge showing how
+     many people are waiting);
+   - in the server console (`🔔 Relay: access request #3 · code K7QM …`);
+   - with `relay access` (`relay access ok 3 editor`, `relay access no 3`).
 
-   Al aceptarla, su página se abre sola con ese rol. Comprueba antes que el código
-   coincide con el que ve la otra persona.
-2. **Invitación personal.** En **👥 Personas → Invitar a alguien** (o
-   `relay invite Ana editor`) creas un enlace con un nombre y un rol. Quien lo abre entra
-   directamente. El enlace es personal y solo se muestra al crearlo; el token que lleva
-   también sirve en la cabecera `X-Token` (p. ej. para usar `relay` desde otra PC con
+   Once accepted, their page opens by itself with that role. Check first that the code
+   matches the one the other person sees.
+2. **Personal invitation.** In **👥 People → Invite someone** (or
+   `relay invite Ana editor`) you create a link with a name and a role. Whoever opens it
+   gets in directly. The link is personal and only shown when created; the token in it
+   also works in the `X-Token` header (e.g. to use `relay` from another PC with
    `RELAY_TOKEN`).
 
-El **token maestro** (`.relay-token`, se imprime al arrancar) es el admin inicial: con él
-entras la primera vez (`?k=TOKEN`) y siempre tendrás acceso aunque cambies otros roles.
-En la pantalla de entrada también se puede pegar un token o una invitación
-(*¿Te dieron un token o una invitación?*).
+The **master token** (`.relay-token`, printed at startup) is the initial admin: you use it
+the first time (`?k=TOKEN`) and you'll always have access even if you change other roles.
+The sign-in screen also lets you paste a token or an invitation
+(*Were you given a token or an invitation?*).
 
-Los accesos se guardan en una cookie (`HttpOnly`, `SameSite=Strict`, 1 año). Desde
-**👥 Personas** ves quién tiene acceso, por qué vía y cuándo entró por última vez; cambias
-su rol al momento o se lo quitas (**Quitar acceso** o `relay access rm ID`). Las
-solicitudes sin decidir caducan en 1 hora (máx. 20 pendientes).
+Access is kept in a cookie (`HttpOnly`, `SameSite=Strict`, 1 year). In **👥 People** you
+see who has access, how they got it and when they last signed in; you change their role
+instantly or remove it (**Remove access** or `relay access rm ID`). Undecided requests
+expire after 1 hour (max. 20 pending).
 
-`/ver` es la web siempre en solo lectura, también para un admin (útil para enseñarla).
+`/ver` is the web UI always in read-only mode, even for an admin (handy for showing it).
 
-Los **oneliners no llevan el token**, sino la **clave de su canal** (`?c=CLAVE`): una
-cadena aleatoria de 72 bits que solo abre los runners (`/r`, `/w`) y el envío de salidas
-(`POST /o/<canal>`) de ese canal. Las otras PCs no necesitan nada más: copias y pegas.
-Sin la clave, o con una incorrecta, el servidor responde **404 «no existe»**, igual que con
-un canal que no existe, así que adivinar nombres o rastrear rutas no sirve ni para saber
-si el canal existe. La clave se cambia en la web (*Ejecutar en otra PC → Cambiar clave*) o
-con `POST /api/pastes/<id>/key`; los oneliners ya pegados dejan de funcionar (los watch
-avisan y terminan). El token sigue abriendo los runners, así que los oneliners antiguos
-con `?k=TOKEN` funcionan.
+**One-liners don't carry the token** but the **channel key** (`?c=KEY`): a random 72-bit
+string that only opens that channel's runners (`/r`, `/w`) and output posting
+(`POST /o/<channel>`). The other PCs need nothing else: copy and paste. Without the key,
+or with a wrong one, the server answers **404 “doesn't exist”**, exactly like for a channel
+that doesn't exist, so guessing names or scanning routes doesn't even reveal whether the
+channel exists. The key is changed in the web UI (*Run on another PC → Change key*) or
+with `POST /api/pastes/<id>/key`; one-liners already pasted stop working (watch ones say
+so and exit). The token still opens the runners, so old one-liners with `?k=TOKEN` work.
 
-Los datos (`pastes.json`) y el token viven junto a `app.py`, se lance desde donde se lance.
+The data (`pastes.json`) and the token live next to `app.py`, wherever it's launched from.
 
-### Variables de entorno
+### Environment variables
 
-| Variable | Defecto | Uso |
+| Variable | Default | Use |
 |---|---|---|
-| `RELAY_PORT` | `5000` | Puerto |
-| `RELAY_HOST` | `0.0.0.0` | Interfaz de escucha |
-| `RELAY_TOKEN` | (generado) | Fija el token (`[A-Za-z0-9_-]`, 8-128) |
-| `RELAY_NOAUTH` | — | `1` desactiva el token (no recomendado) |
-| `RELAY_DATA` | `pastes.json` junto a `app.py` | Archivo de datos |
-| `RELAY_DEBUG` | — | `1` registra cada petición en la consola (sin el token) |
+| `RELAY_PORT` | `5000` | Port |
+| `RELAY_HOST` | `0.0.0.0` | Listening interface |
+| `RELAY_TOKEN` | (generated) | Fixes the token (`[A-Za-z0-9_-]`, 8-128) |
+| `RELAY_NOAUTH` | — | `1` disables the token (not recommended) |
+| `RELAY_DATA` | `pastes.json` next to `app.py` | Data file |
+| `RELAY_DEBUG` | — | `1` logs every request to the console (without the token) |
+| `RELAY_LANG` | the system's (`LANG`), else `en` | Server language: console, welcome channel and scripts for those who don't pick one |
 
-## Interfaz web
+## Web UI
 
-Pensada para usarse sin tutorial: cada canal se trabaja en **pasos numerados** (pestañas).
+Designed to be used without a tutorial: each channel is worked in **numbered steps** (tabs).
 
-- **Barra lateral: Canales.** Cada uno muestra su último resultado en palabras
-  (`✓ Bien en portatil · hace 5 min`, `✗ Falló (código 2)…`, `Sin ejecutar todavía`),
-  con un punto verde/rojo/gris y su leyenda. Buscador por nombre, contenido o slug.
-- **1 · Comando:** el editor. `Ctrl+S` guarda, `Tab` indenta. El nombre del canal en las
-  URLs (chip `🔗 /slug`) no cambia al renombrar el título; se cambia a propósito pulsándolo.
-- **2 · Ejecutar en otra PC:** tres preguntas en lenguaje llano y la línea para pegar.
-  - *¿Qué sistema tiene la otra PC?* Linux/macOS (bash), Windows (PowerShell) o Windows
-    clásico (cmd). Viene **sugerido** (por la elección anterior, el lenguaje, el contenido
-    o tu sistema); tu elección se guarda en el canal.
-  - *¿Cuántas veces?* **Una sola vez** o **cada vez que guardes** (watch; no existe en cmd).
-  - *¿Preguntar antes?* **Sí** (muestra el comando y pide `s`) o **No** (directo).
-  - Debajo, una frase resume qué va a pasar (en rojo si es *watch directo*), el oneliner y
-    su botón de copiar. Al crear un canal, la web salta sola a este paso.
-- **3 · Salidas:** cada ejecución con resultado (`✓ Bien` / `✗ Error · código N`), host,
-  usuario, shell, versión y duración; llegan solas (long-poll). Si esperabas en el paso 2,
-  la web salta aquí al llegar una; si estabas en otra pestaña, se marca con `+N`.
-- **Versiones anteriores:** las últimas 20, con *Ver* y *Recuperar*. *Borrar todas* las
-  purga (útil si guardaste un secreto).
-- Sin canales, la portada explica el funcionamiento en tres pasos.
-- Funciona **sin Internet** (no usa CDNs; solo las fuentes de Google, con alternativa
-  local).
+- **Sidebar: Channels.** Each one shows its last result in words
+  (`✓ OK on laptop · 5 minutes ago`, `✗ Failed (code 2)…`, `Not run yet`), with a
+  green/red/grey dot and its legend. Search by name, content or slug.
+- **1 · Command:** the editor. `Ctrl+S` saves, `Tab` indents. The channel's name in URLs
+  (the `🔗 /slug` chip) doesn't change when you rename the title; you change it on purpose
+  by clicking it.
+- **2 · Run on another PC:** three plain-language questions and the line to paste.
+  - *What system does the other PC run?* Linux/macOS (bash), Windows (PowerShell) or
+    classic Windows (cmd). It comes **suggested** (from your previous choice, the
+    language, the content or your system); your choice is saved in the channel.
+  - *How many times?* **Just once** or **every time you save** (watch; not in cmd).
+  - *Ask before running?* **Yes** (shows the command and asks for `y`) or **No** (direct).
+  - Below, a sentence sums up what will happen (in red for *direct watch*), then the
+    one-liner and its copy button. When you create a channel, the UI jumps to this step.
+- **3 · Outputs:** each run with its result (`✓ OK` / `✗ Error · code N`), host, user,
+  shell, version and duration; they arrive by themselves (long-poll). If you were waiting
+  on step 2, the UI jumps here when one arrives; on another tab, it's marked `+N`.
+- **Previous versions:** the last 20, with *View* and *Restore*. *Delete all* purges them
+  (useful if you saved a secret).
+- With no channels, the home screen explains how it works in three steps.
+- **🌐** language selector in the top bar and on the sign-in screen (see
+  [Languages](#languages)).
+- Works **offline** (no CDNs; only Google Fonts, with a local fallback).
 
-## Oneliners
+## One-liners
 
-Los genera la web (y `relay oneliner`). Su forma, con `IP`, `canal` y su `CLAVE` (nunca el
-token):
+The web UI generates them (and so does `relay oneliner`). Their shape, with `IP`,
+`channel` and its `KEY` (never the token):
 
 ```bash
 # bash / zsh (Linux, macOS, WSL, Git Bash)
-bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh?c=CLAVE&i=1')"        # interactivo
-bash -c "$(curl -fsS 'http://IP:5000/r/canal.sh?c=CLAVE')"            # directo
-bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh?c=CLAVE')"            # watch
-bash -c "$(curl -fsS 'http://IP:5000/w/canal.sh?c=CLAVE&direct=1')"   # watch directo (sin preguntar)
+bash -c "$(curl -fsS 'http://IP:5000/r/channel.sh?c=KEY&i=1')"        # interactive
+bash -c "$(curl -fsS 'http://IP:5000/r/channel.sh?c=KEY')"            # direct
+bash -c "$(curl -fsS 'http://IP:5000/w/channel.sh?c=KEY')"            # watch
+bash -c "$(curl -fsS 'http://IP:5000/w/channel.sh?c=KEY&direct=1')"   # direct watch (no asking)
 ```
 ```powershell
-# PowerShell 5.1 y 7+
-irm 'http://IP:5000/r/canal.ps1?c=CLAVE&i=1' | iex
-irm 'http://IP:5000/w/canal.ps1?c=CLAVE' | iex            # watch
-irm 'http://IP:5000/w/canal.ps1?c=CLAVE&direct=1' | iex   # watch directo (sin preguntar)
+# PowerShell 5.1 and 7+
+irm 'http://IP:5000/r/channel.ps1?c=KEY&i=1' | iex
+irm 'http://IP:5000/w/channel.ps1?c=KEY' | iex            # watch
+irm 'http://IP:5000/w/channel.ps1?c=KEY&direct=1' | iex   # direct watch (no asking)
 ```
 ```bat
-:: cmd (Windows 10+ trae curl)
-curl -fsSo "%TEMP%\relay-canal.cmd" "http://IP:5000/r/canal.cmd?c=CLAVE&i=1" && "%TEMP%\relay-canal.cmd"
+:: cmd (Windows 10+ ships curl)
+curl -fsSo "%TEMP%\relay-channel.cmd" "http://IP:5000/r/channel.cmd?c=KEY&i=1" && "%TEMP%\relay-channel.cmd"
 ```
 
-Qué hace el script que se descarga:
+What the downloaded script does:
 
-- Lleva el comando **incrustado**: lo que ves en modo interactivo es exactamente lo que
-  se ejecuta, aunque cambies el canal mientras tanto.
-- Muestra la salida en pantalla y al terminar la envía a `/o/<canal>` (con la misma
-  clave) junto con exit code, host, usuario, shell, duración y revisión.
-- bash: corre con `bash -c` (o `$RELAY_SHELL`). Ctrl+C durante el comando lo corta pero
-  igualmente envía lo que hubo (exit 130).
-- PowerShell: corre en un scriptblock; captura todos los streams (errores incluidos).
-  Exit = `$LASTEXITCODE` del último nativo, o 1 si hubo errores. **No uses `exit`** en el
-  comando: cerraría tu consola.
-- cmd: el comando es el cuerpo de un `.cmd` (usa `%%i` en `for` y `exit /b N`, nunca
-  `exit`). La salida se muestra al terminar.
+- It carries the command **embedded**: what you see in interactive mode is exactly what
+  runs, even if you change the channel meanwhile.
+- It shows the output on screen and, when done, posts it to `/o/<channel>` (with the same
+  key) along with exit code, host, user, shell, duration and revision.
+- bash: runs with `bash -c` (or `$RELAY_SHELL`). Ctrl+C during the command stops it but
+  still posts what there was (exit 130).
+- PowerShell: runs in a scriptblock; captures every stream (errors included). Exit =
+  `$LASTEXITCODE` of the last native command, or 1 if there were errors. **Don't use
+  `exit`** in the command: it would close your console.
+- cmd: the command is the body of a `.cmd` (use `%%i` in `for` and `exit /b N`, never
+  `exit`). The output is shown at the end.
 
-Detalles:
-- `/r/<canal>` sin extensión usa la shell guardada del canal o, si está en *auto*,
-  detecta PowerShell por el User-Agent (si no, bash).
-- `?rev=N` ejecuta una revisión concreta (actual o del historial).
-- La clave también puede ir en la cabecera `X-Relay-Key` en lugar de `?c=`.
-- Watch: si el canal se borra o su clave cambia, avisa y termina en vez de reintentar.
+Details:
+- `/r/<channel>` without an extension uses the channel's saved shell or, if it's *auto*,
+  detects PowerShell from the User-Agent (otherwise bash).
+- `?rev=N` runs a specific revision (current or from the history).
+- The key can also go in the `X-Relay-Key` header instead of `?c=`.
+- `?l=xx` sets the language of the texts shown on the other PC (the web UI adds it when
+  yours differs from the server's).
+- Watch: if the channel is deleted or its key changes, it says so and exits instead of
+  retrying.
 
-## API para terminal (`/p/<slug>`)
+## Terminal API (`/p/<slug>`)
 
-Leer requiere el token o un acceso aprobado; escribir, el token (`?k=TOKEN` o cabecera
-`X-Token`).
+Reading requires the **viewer** role; writing, **editor**. Authenticate with the master
+token or an invitation (`?k=…` or the `X-Token` header).
 
 ```bash
 H=http://192.168.x.y:5000; T='X-Token: TOKEN'
 
-curl -H "$T" $H/p                                     # listar
-curl -H "$T" $H/p/notas                               # leer (crudo)
-curl -H "$T" "$H/p/notas?rev=3"                       # una revisión anterior
-curl -H "$T" $H/p/notas --data-binary @archivo.txt    # crear o sobrescribir
+curl -H "$T" $H/p                                     # list
+curl -H "$T" $H/p/notes                               # read (raw)
+curl -H "$T" "$H/p/notes?rev=3"                       # an older revision
+curl -H "$T" $H/p/notes --data-binary @file.txt       # create or overwrite
 cat s.ps1 | curl -H "$T" -H 'X-Shell: powershell' $H/p/s --data-binary @-
-curl -H "$T" $H/p/notas -X DELETE                     # borrar
+curl -H "$T" $H/p/notes -X DELETE                     # delete
 
-curl -H "$T" $H/o/notas                    # última salida (exit/host en cabeceras X-*)
-curl -H "$T" "$H/o/notas?wait=120"         # espera a la siguiente salida
-curl -H "$T" $H/o/notas/list               # historial de ejecuciones
+curl -H "$T" $H/o/notes                    # last output (exit/host in X-* headers)
+curl -H "$T" "$H/o/notes?wait=120"         # wait for the next output
+curl -H "$T" $H/o/notes/list               # run history
 ```
 
-> Usa `--data-binary`, **no** `-d`: `-d @archivo` elimina los saltos de línea.
+> Use `--data-binary`, **not** `-d`: `-d @file` strips the newlines.
 
-Cabeceras opcionales al escribir: `X-Lang`, `X-Shell` (`auto|bash|powershell|cmd`).
-`?bump=1` crea una revisión nueva aunque el contenido sea idéntico (re-ejecuta en watch).
+Optional headers when writing: `X-Lang` (the code's language), `X-Shell`
+(`auto|bash|powershell|cmd`). `?bump=1` creates a new revision even if the content is
+identical (re-runs in watch).
 
-## Comando `relay` (terminal y agentes)
+## The `relay` command (terminal and agents)
 
 ```bash
-relay serve                                         # arranca el servidor
-relay ls                                            # canales
-echo 'uname -a' | relay run portatil --timeout 300  # escribe, espera, imprime; exit remoto
-relay oneliner portatil powershell watch            # oneliner para pegar en la otra PC
-relay access                                        # personas con acceso y solicitudes (admin)
-relay access ok 3 editor                            # aceptar con un rol (por defecto lector)
-relay access rol 3 admin                            # cambiar el rol (no: rechazar · rm: quitar)
-relay invite Ana editor                             # invitación personal: imprime su enlace
+relay serve                                         # start the server
+relay ls                                            # channels
+echo 'uname -a' | relay run laptop --timeout 300    # write, wait, print; remote exit code
+relay oneliner laptop powershell watch              # one-liner to paste on the other PC
+relay access                                        # people with access and requests (admin)
+relay access ok 3 editor                            # accept with a role (default viewer)
+relay access role 3 admin                           # change the role (no: reject · rm: remove)
+relay invite Ana editor                             # personal invitation: prints its link
 ```
 
-Por defecto habla con `http://localhost:5000` y lee el token de `.relay-token`; desde otra
-PC usa `RELAY_URL` y `RELAY_TOKEN`. `relay run` espera la salida de **la revisión que
-escribió** y sale con el exit code remoto (124 si nadie lo ejecutó a tiempo).
-`relay help` lista todo.
+By default it talks to `http://localhost:5000` and reads the token from `.relay-token`;
+from another PC use `RELAY_URL` and `RELAY_TOKEN`. `relay run` waits for the output of
+**the revision it wrote** and exits with the remote exit code (124 if nobody ran it in
+time). Messages follow `RELAY_LANG` or your system language. `relay help` lists everything.
 
-## Skill para agentes (Claude Code)
+## Agent skill (Claude Code)
 
-`skills/relay-remote/SKILL.md` enseña a un agente a usar `relay` para ejecutar
-comandos en otras PCs: tú pegas una vez el oneliner **watch** en la máquina destino, el
-agente escribe comandos y lee las salidas, y tú confirmas cada uno con `s`. `install.sh`
-la enlaza en `~/.claude/skills/relay-remote`.
+`skills/relay-remote/SKILL.md` teaches an agent to use `relay` to run commands on other
+PCs: you paste the **watch** one-liner on the target machine once, the agent writes
+commands and reads the outputs, and you confirm each one. `install.sh` links it into
+`~/.claude/skills/relay-remote`.
 
-## API JSON (`/api`, la usa la web)
+## JSON API (`/api`, used by the web UI)
 
-| Método | Ruta | Acción |
+| Method | Path | Action |
 |---|---|---|
-| GET | `/api/config` | `{auth, role, me, can_write, can_admin, lan_urls}` — `role`: `admin`, `editor`, `viewer` o `none` (público) |
-| GET | `/api/pastes` | Lista (sin historial) con `rev`, `last_run`… |
-| POST | `/api/pastes` | Crear `{title, lang, content, shell, slug?}` |
-| GET | `/api/pastes/<id>` | Uno, con historial y su `key` (la lista no incluye claves) |
-| PUT | `/api/pastes/<id>` | Actualizar cualquier campo; `slug` lo renombra (409 si existe) |
-| DELETE | `/api/pastes/<id>` | Eliminar (con sus salidas) |
-| DELETE | `/api/pastes/<id>/history` | Purgar historial |
-| GET | `/api/pastes/<id>/runs?after=&wait=` | Salidas (long-poll ≤30 s) |
-| DELETE | `/api/pastes/<id>/runs` | Borrar salidas |
-| GET | `/api/pastes/<id>/oneliners` | Oneliners por shell y modo (llevan la clave del canal) |
-| POST | `/api/pastes/<id>/key` | Clave nueva: invalida los oneliners anteriores |
-| POST | `/api/access` | Pedir acceso `{name?}` → `{id, status, code}` + cookie (público) |
-| GET | `/api/access/me?wait=` | Estado de la solicitud propia: `pending`, `approved` (+`role`), `denied`, `none` (público) |
-| GET | `/api/access?v=&wait=` | Personas: solicitudes y accesos con `role` y `kind` (admin; long-poll ≤30 s si cambia `v`) |
-| POST | `/api/access/<id>/approve` · `/deny` | Aceptar `{role}` (por defecto `viewer`) / rechazar (admin) |
-| PUT | `/api/access/<id>` | Cambiar `{role?, name?}` (admin) |
-| DELETE | `/api/access/<id>` | Quitar el acceso (admin) |
-| POST | `/api/invites` | Invitación `{name, role}` → `{id, token, url, …}`; el token solo se devuelve aquí (admin) |
+| GET | `/api/config` | `{auth, role, me, can_write, can_admin, lan_urls}` — `role`: `admin`, `editor`, `viewer` or `none` (public) |
+| GET | `/api/pastes` | List (no history) with `rev`, `last_run`… |
+| POST | `/api/pastes` | Create `{title, lang, content, shell, slug?}` |
+| GET | `/api/pastes/<id>` | One, with history and its `key` (the list has no keys) |
+| PUT | `/api/pastes/<id>` | Update any field; `slug` renames it (409 if taken) |
+| DELETE | `/api/pastes/<id>` | Delete (with its outputs) |
+| DELETE | `/api/pastes/<id>/history` | Purge history |
+| GET | `/api/pastes/<id>/runs?after=&wait=` | Outputs (long-poll ≤30 s) |
+| DELETE | `/api/pastes/<id>/runs` | Delete outputs |
+| GET | `/api/pastes/<id>/oneliners` | One-liners per shell and mode (carry the channel key) |
+| POST | `/api/pastes/<id>/key` | New key: invalidates previous one-liners |
+| POST | `/api/access` | Request access `{name?}` → `{id, status, code}` + cookie (public) |
+| GET | `/api/access/me?wait=` | Your own request's status: `pending`, `approved` (+`role`), `denied`, `none` (public) |
+| GET | `/api/access?v=&wait=` | People: requests and accesses with `role` and `kind` (admin; long-poll ≤30 s if `v` changes) |
+| POST | `/api/access/<id>/approve` · `/deny` | Accept `{role}` (default `viewer`) / reject (admin) |
+| PUT | `/api/access/<id>` | Change `{role?, name?}` (admin) |
+| DELETE | `/api/access/<id>` | Remove the access (admin) |
+| POST | `/api/invites` | Invitation `{name, role}` → `{id, token, url, …}`; the token is only returned here (admin) |
+| GET | `/i18n` · `/i18n/<code>.json` | Available languages and their catalogs (public) |
 
-Permisos: los GET piden rol **lector** o más (salvo los marcados como públicos); las
-escrituras de canales y salidas, **editor**; la gestión de personas, **admin** (401 sin
-acceso, 403 si el rol no alcanza). Roles: `viewer` (lector), `editor`, `admin`; la API y
-`relay` aceptan también `lector`. Los cuerpos JSON exigen `Content-Type: application/json`.
+Permissions: GETs need the **viewer** role or higher (except those marked public);
+channel and output writes, **editor**; people management, **admin** (401 without access,
+403 if the role isn't enough). Roles: `viewer`, `editor`, `admin` (the API and `relay`
+also accept the Spanish `lector`). JSON bodies require `Content-Type: application/json`.
+Error messages come in the language of `X-Relay-Lang` or `Accept-Language`.
 
-## Almacenamiento
+## Languages
 
-`pastes.json` (junto a `app.py`), escrito de forma atómica y bajo un lock:
+Everything a person sees is translated: the web UI, API errors, the texts shown on the
+other PC while running (the confirmation prompt, watch notices), the server console and
+the `relay` command. Today: **English** (base) and **Spanish**.
+
+Which language is used:
+
+| Where | How it's chosen |
+|---|---|
+| Web UI | The 🌐 selector (remembered in that browser) → the browser's language → the server's → English |
+| Other PC (one-liners) | The language of whoever copied the one-liner (`?l=xx`, only if it differs from the server's) |
+| Console and welcome channel | `RELAY_LANG` or the system's (`LANG`) |
+| `relay` command | `RELAY_LANG` or the system's; it passes it on to the server for errors |
+| API | `X-Relay-Lang` or `Accept-Language` header |
+
+A missing translation falls back to English.
+
+### Adding a language
+
+Relay uses **JSON message catalogs** (like i18next or Chrome extensions): one file per
+language in `i18n/`, all with the same keys.
+
+1. Copy `i18n/en.json` to `i18n/<code>.json` (ISO 639-1 code: `fr`, `de`, `pt`…).
+2. Translate **the values**, never the keys. Keep the variables in braces (`{host}`,
+   `{n}`…) as they are.
+3. Plurals: `{"one": "…", "other": "…"}`; add `few`, `many`… if your language uses them
+   (CLDR rules, applied by `Intl.PluralRules` in the web UI).
+4. `_meta.name` is the language's name in the selector (in that language: “Français”);
+   `_meta.yes_keys`, the keys that count as “yes” when confirming on the other PC (`oO`).
+5. Check: `python3 tests/smoke.py 16` verifies it has every key, the same variables and
+   nothing extra. Restart the server and it shows up in the selector by itself.
+6. Optional: `README.<code>.md`, demo data in `docs/capturas.py` and
+   `python3 docs/capturas.py <code>` for its screenshots.
+
+## Storage
+
+`pastes.json` (next to `app.py`), written atomically and under a lock:
 
 ```
 { "pastes": { "<slug>": { id, title, lang, shell, content, rev, run_seq, key,
@@ -349,67 +396,69 @@ acceso, 403 si el rol no alcanza). Roles: `viewer` (lector), `editor`, `admin`; 
   "runs":   { "<slug>": [ {id, at, host, user, shell, ip, exit, duration, rev,
                            output, truncated} ] },
   "access": { "<id>": { id, status, code, name, ip, ua, role, kind, created, decided,
-                        last_seen, hash } } }   # hash = sha256 de la cookie/invitación
+                        last_seen, hash } } }   # hash = sha256 of the cookie/invitation
 ```
 
-- Se guardan las últimas 10 ejecuciones por canal y los últimos 256 KB de cada salida.
-- Al arrancar con un `pastes.json` antiguo se migra solo (los `slug__x` creados por curl
-  pasan a `x`) y se deja copia en `pastes.json.bak-pre-migracion`.
-- **No subas `pastes.json` ni `.relay-token` a git** (ya están en `.gitignore`).
+- The last 10 runs per channel and the last 256 KB of each output are kept.
+- Starting with an old `pastes.json` migrates it automatically (`slug__x` entries created
+  by curl become `x`) and leaves a copy in `pastes.json.bak-pre-migracion`.
+- **Never commit `pastes.json` or `.relay-token`** (they're already in `.gitignore`).
 
-## Seguridad
+## Security
 
-Relay sirve comandos que otras máquinas ejecutan: quien pueda escribir en un canal
-puede ejecutar código donde se use su oneliner.
+Relay serves commands that other machines run: whoever can write to a channel can run
+code wherever its one-liner is used.
 
-- Cada persona entra con **su propio acceso y rol** (solicitud aprobada o invitación
-  personal): puedes ver quién es, bajarle el rol o quitárselo sin afectar a nadie más.
-  Da a cada uno el rol mínimo que necesite: **editor** ya puede ejecutar código en todas
-  las PCs con un oneliner pegado; **admin** además decide quién entra.
-- El token maestro es el admin inicial: guárdalo como una contraseña. Las cookies de la
-  web son `HttpOnly` y `SameSite=Strict`, y la API JSON exige `application/json`: una web
-  maliciosa abierta en tu navegador no puede escribir en los canales (CSRF).
-- **Los runners piden la clave del canal**, no el token: un oneliner filtrado solo
-  permite ejecutar *ese* canal (leer su comando actual y enviarle salidas), nunca escribir
-  comandos ni ver otros canales. Sin clave la respuesta es el mismo 404 que para un canal
-  inexistente, así que los escáneres de rutas y los nombres adivinados no obtienen nada.
-  Trata el oneliner como una contraseña; si se filtra, **Cambiar clave** en la web.
-- Los canales creados antes de existir las claves reciben una al arrancar el servidor:
-  sus oneliners viejos sin `?c=` dejan de funcionar; cópialos de nuevo desde la web.
-- Comprueba que el **código** de una solicitud coincide con el que ve la otra persona
-  antes de aceptarla.
-- Todo va por HTTP en claro: protege contra otras webs y curiosos de la LAN, no contra
-  alguien que capture el tráfico. Para regenerar el token, borra `.relay-token` y
-  reinicia; para echar a alguien, quítale el acceso en **👥 Personas**.
-- Prefiere los modos **interactivo** y **watch** (confirmación antes de ejecutar). El
-  **watch directo** ejecuta en esa PC todo lo que se escriba en el canal mientras esté
-  abierto: úsalo solo en canales que controles tú y ciérralo (Ctrl+C) al terminar.
-- El historial y las salidas conservan lo que ejecutaste: no guardes secretos o purga.
+- Each person signs in with **their own access and role** (approved request or personal
+  invitation): you can see who they are, lower their role or remove it without affecting
+  anyone else. Give everyone the minimum role they need: **editor** can already run code
+  on every PC with a pasted one-liner; **admin** also decides who gets in.
+- The master token is the initial admin: keep it like a password. The web UI's cookies
+  are `HttpOnly` and `SameSite=Strict`, and the JSON API requires `application/json`: a
+  malicious site open in your browser can't write to the channels (CSRF).
+- **Runners require the channel key**, not the token: a leaked one-liner only lets
+  someone run *that* channel (read its current command and post outputs to it), never
+  write commands or see other channels. Without the key the answer is the same 404 as for
+  a channel that doesn't exist, so route scanners and guessed names get nothing. Treat
+  the one-liner like a password; if it leaks, **Change key** in the web UI.
+- Channels created before keys existed get one when the server starts: their old
+  one-liners without `?c=` stop working; copy them again from the web UI.
+- Check that a request's **code** matches the one the other person sees before
+  accepting it.
+- Everything goes over plain HTTP: it protects against other websites and curious people
+  on the LAN, not against someone capturing traffic. To regenerate the token, delete
+  `.relay-token` and restart; to kick someone out, remove their access in **👥 People**.
+- Prefer the **interactive** and **watch** modes (confirmation before running).
+  **Direct watch** runs on that PC everything written to the channel while it's open:
+  use it only on channels you control and close it (Ctrl+C) when done.
+- History and outputs keep what you ran: don't store secrets, or purge them.
 
-## Pruebas
+## Tests
 
 ```bash
-python3 tests/smoke.py          # todas; o solo algunas: python3 tests/smoke.py 2 8 10
+python3 tests/smoke.py          # all of them; or just some: python3 tests/smoke.py 2 8 10
 ```
 
-Arranca un servidor temporal (datos en un directorio temporal, nunca `pastes.json`) y
-prueba la API, los runners, el long-poll, bash de extremo a extremo, el modo watch,
-`relay run`, la web (Chromium headless) e `install.sh`. La de PowerShell se omite si no
-hay `pwsh`; con Nix: `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
+Starts a temporary server (data in a temporary directory, never `pastes.json`) and tests
+the API, the runners, long-polling, bash end to end, watch mode, `relay run`, the web UI
+(headless Chromium), `install.sh` and the languages (complete catalogs, used keys,
+translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
+`RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
 
-## Limitaciones conocidas
+## Known limitations
 
-- La salida se envía al final de cada ejecución (no en streaming).
-- El comando no tiene TTY: programas que piden contraseña o pantalla completa no van
-  bien (en bash `sudo` sí puede preguntar por `/dev/tty`).
-- Watch no existe para cmd (usa PowerShell).
-- El runner espera a que se cierre la salida del comando: si lanzas un servidor en segundo
-  plano que hereda stdout, la ejecución no termina. Desacóplalo:
+- The output is sent at the end of each run (no streaming).
+- The command has no TTY: programs that ask for a password or go full-screen don't work
+  well (in bash, `sudo` can still ask through `/dev/tty`).
+- Watch doesn't exist for cmd (use PowerShell).
+- The runner waits for the command's output to close: if you start a background server
+  that inherits stdout, the run never ends. Detach it:
   `setsid nohup cmd </dev/null >/tmp/log 2>&1 &`.
-- Cada ejecución es una shell nueva: `cd`, variables y PATH (p. ej. `nvm use`) no se
-  conservan entre una versión y la siguiente.
-- Si otro cliente edita el paste abierto en la web, el editor no se refresca solo.
-- Pensado para LAN de confianza, un usuario, uso manual: el servidor es
-  `http.server` de la librería estándar (un hilo por petición), no un servicio público.
-- Los cuerpos con `Transfer-Encoding: chunked` se rechazan (411); los runners y `relay`
-  siempre mandan `Content-Length`.
+- Each run is a new shell: `cd`, variables and PATH (e.g. `nvm use`) aren't kept from one
+  version to the next.
+- If another client edits the channel open in the web UI, the editor doesn't refresh by
+  itself.
+- Meant for a trusted LAN, one user, manual use: the server is the standard library's
+  `http.server` (one thread per request), not a public service.
+- Bodies with `Transfer-Encoding: chunked` are rejected (411); the runners and `relay`
+  always send `Content-Length`.

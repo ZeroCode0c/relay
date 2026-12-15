@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
-# relay — cliente de terminal (y para agentes) de Relay. Solo necesita bash + curl.
+# relay — terminal (and agent) client for Relay. Needs only bash + curl (+ python3).
 #
-# Config:  RELAY_URL   (por defecto http://localhost:5000)
-#          RELAY_TOKEN (por defecto se lee de ../.relay-token junto a app.py)
+# Config:  RELAY_URL   (default http://localhost:5000)
+#          RELAY_TOKEN (default: read from ../.relay-token next to app.py)
+#          RELAY_LANG  (message language: en, es…; default: your system's, else English)
 #
-#   relay serve                              arranca el servidor (python3 app.py)
-#   relay ls                                 lista los canales
-#   relay get  SLUG [REV]                    contenido (opcionalmente de una revisión)
-#   relay put  SLUG [ARCHIVO|-] [--shell S]  escribe el comando (stdin si no hay archivo)
-#   relay rm   SLUG                          borra el canal
-#   relay run  SLUG [ARCHIVO|-] [--shell S] [--timeout SEG]
-#                                         escribe + espera la salida de ESA versión;
-#                                         imprime la salida y sale con el exit remoto
-#   relay wait SLUG [--rev R] [--after ID] [--timeout SEG]
-#   relay out  SLUG                          última salida
-#   relay runs SLUG                          historial de ejecuciones
+#   relay serve                              start the server (python3 app.py)
+#   relay ls                                 list channels
+#   relay get  SLUG [REV]                    content (optionally of an older revision)
+#   relay put  SLUG [FILE|-] [--shell S]     write the command (stdin if no file)
+#   relay rm   SLUG                          delete the channel
+#   relay run  SLUG [FILE|-] [--shell S] [--timeout SEC]
+#                                         write + wait for the output of THAT version;
+#                                         prints it and exits with the remote exit code
+#   relay wait SLUG [--rev R] [--after ID] [--timeout SEC]
+#   relay out  SLUG                          last output
+#   relay runs SLUG                          run history
 #   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct]
-#   relay access                             personas con acceso y solicitudes (admin)
-#   relay access ok ID [lector|editor|admin] aprobar con un rol (por defecto lector)
-#   relay access no|rm ID                    rechazar / revocar
-#   relay access rol ID lector|editor|admin  cambiar el rol de alguien
-#   relay invite NOMBRE [lector|editor|admin] invitación personal: imprime su enlace
+#   relay access                             people with access and requests (admin)
+#   relay access ok ID [viewer|editor|admin] approve with a role (default viewer)
+#   relay access no|rm ID                    reject / remove
+#   relay access role ID viewer|editor|admin change someone's role
+#   relay invite NAME [viewer|editor|admin]  personal invitation: prints its link
 #
-# Códigos de salida: el exit remoto en run/wait; 124 = nadie ejecutó el oneliner a
-# tiempo; 2 = uso incorrecto; 3 = error HTTP/servidor.
+# Exit codes: the remote exit in run/wait; 124 = nobody ran the one-liner in time;
+# 2 = wrong usage; 3 = HTTP/server error.
 set -euo pipefail
 
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -36,17 +37,48 @@ fi
 AUTH=()
 [ -n "$TOKEN" ] && AUTH=(-H "X-Token: $TOKEN")
 
+# Idioma de los mensajes (i18n/<código>.json; el inglés es la base).
+I18N="$here/i18n"
+RLANG="$(python3 -c 'import os, sys
+d = sys.argv[1]; avail = {f[:-5] for f in os.listdir(d) if f.endswith(".json")}
+for k in ("RELAY_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+    t = (os.environ.get(k) or "").split(".")[0].replace("_", "-").lower()
+    for c in (t, t.split("-")[0]):
+        if c and c in avail:
+            print(c); sys.exit()
+print("en")' "$I18N" 2>/dev/null || echo en)"
+AUTH+=(-H "X-Relay-Lang: $RLANG")
+# Código Python común: t(clave, **vars) con el catálogo del idioma y el inglés de reserva.
+PY_T='import json, os, sys
+def _cat(c):
+    try:
+        with open(os.path.join(os.environ["RELAY_I18N"], c + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        return {}
+_base, _loc = _cat("en"), _cat(os.environ["RELAY_RLANG"])
+def t(k, **kw):
+    v = _loc.get(k, _base.get(k, k))
+    for a, b in kw.items():
+        v = v.replace("{" + a + "}", str(b))
+    return v
+'
+export RELAY_I18N="$I18N" RELAY_RLANG="$RLANG"
+# m CLAVE [nombre=valor ...] → mensaje traducido
+m() { python3 -c "$PY_T"'
+print(t(sys.argv[1], **dict(a.split("=", 1) for a in sys.argv[2:])))' "$@"; }
+
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/relay.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 die()  { echo "relay: $*" >&2; exit 2; }
-slug_ok() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || die "slug inválido: '${1:-}'"; }
+slug_ok() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || die "$(m cli.bad_slug slug="${1:-}")"; }
 
 # req METODO RUTA [args curl...] → cuerpo en $tmp/body, cabeceras en $tmp/hdr, código en $CODE
 req() {
   local m="$1" path="$2"; shift 2
   CODE="$(curl -sS -X "$m" "${AUTH[@]}" -D "$tmp/hdr" -o "$tmp/body" -w '%{http_code}' "$@" "$URL$path")" \
-    || { echo "relay: no se pudo conectar a $URL" >&2; exit 3; }
+    || { echo "relay: $(m cli.no_connect url="$URL")" >&2; exit 3; }
 }
 hdr() { tr -d '\r' <"$tmp/hdr" | sed -n "s/^$1: *//Ip" | tail -n 1; }
 ok_or_die() {
@@ -63,7 +95,7 @@ cmd_put() {   # SLUG [ARCHIVO|-] [--shell S]  → deja REV y LAST_RUN
     esac
   done
   if [ "$src" = "-" ]; then cat >"$tmp/in"; else cp -- "$src" "$tmp/in"; fi
-  [ -s "$tmp/in" ] || die "comando vacío"
+  [ -s "$tmp/in" ] || die "$(m cli.empty)"
   local extra=(-H 'Content-Type: text/plain; charset=utf-8')
   [ -n "$shell" ] && extra+=(-H "X-Shell: $shell")
   req POST "/p/$slug?bump=${BUMP:-0}" "${extra[@]}" --data-binary @"$tmp/in"
@@ -78,7 +110,7 @@ cmd_wait() {  # SLUG [--rev R] [--after ID] [--timeout SEG]
       --rev) rev="${2:?}"; shift 2 ;;
       --after) after="${2:?}"; shift 2 ;;
       --timeout) timeout="${2:?}"; shift 2 ;;
-      *) die "opción desconocida: $1" ;;
+      *) die "$(m cli.unknown_option opt="$1")" ;;
     esac
   done
   local q="" deadline=$((SECONDS + timeout)) left w
@@ -87,7 +119,7 @@ cmd_wait() {  # SLUG [--rev R] [--after ID] [--timeout SEG]
   while :; do
     left=$((deadline - SECONDS))
     if [ "$left" -le 0 ]; then
-      echo "relay: timeout (${timeout}s): nadie ejecutó el oneliner del canal '$slug'" >&2
+      echo "relay: $(m cli.timeout secs="$timeout" slug="$slug")" >&2
       exit 124
     fi
     w=$(( left < 290 ? left : 290 ))
@@ -130,7 +162,7 @@ case "$sub" in
       [ "${args[$i]}" = "--timeout" ] && timeout="${args[$((i + 1))]:?}"
     done
     BUMP=1 cmd_put "$@"
-    echo "relay: canal '$slug' rev $REV listo — esperando a que alguien ejecute el oneliner (máx ${timeout}s)…" >&2
+    echo "relay: $(m cli.waiting slug="$slug" rev="$REV" secs="$timeout")" >&2
     cmd_wait "$slug" --rev "$REV" --after "${LAST_RUN:-0}" --timeout "$timeout" ;;
   wait)
     slug_ok "${1:-}"; cmd_wait "$@" ;;
@@ -145,44 +177,49 @@ case "$sub" in
     req GET "/api/pastes/$1/oneliners"; ok_or_die
     python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])); v=d.get(sys.argv[2],{}).get(sys.argv[3])
-sys.exit("relay: combinación no disponible") if not v else print(v)' "$tmp/body" "$shell" "$mode" ;;
+sys.exit("relay: " + sys.argv[4]) if not v else print(v)' "$tmp/body" "$shell" "$mode" "$(m cli.combo)" ;;
   access)
     act="${1:-ls}"
     case "$act" in
       ls|list)
         req GET /api/access; ok_or_die
-        python3 -c 'import json,sys
-rs=json.load(open(sys.argv[1]))["requests"]
-if not rs: print("(nadie más tiene acceso ni lo ha pedido)"); sys.exit()
-ROL={"viewer":"lector","editor":"editor","admin":"admin",None:"—"}
-EST={"pending":"pendiente","approved":"con acceso","denied":"rechazada"}
-print(f"{"#":<5} {"ESTADO":<11} {"ROL":<7} {"VÍA":<11} {"CÓDIGO":<7} {"IP":<16} NOMBRE")
-for a in rs: print(f"{a["id"]:<5} {EST.get(a["status"],a["status"]):<11} {ROL.get(a.get("role"),a.get("role")):<7} "
-                   f"{"invitación" if a.get("kind")=="invite" else "solicitud":<11} {a["code"]:<7} {a["ip"] or "":<16} {a["name"] or ""}")' "$tmp/body" ;;
+        python3 -c "$PY_T"'
+rs = json.load(open(sys.argv[1]))["requests"]
+if not rs:
+    print(t("cli.nobody")); sys.exit()
+row = "{:<5} {:<12} {:<8} {:<12} {:<7} {:<16} {}"
+print(row.format("#", t("cli.col_status"), t("cli.col_role"), t("cli.col_via"), t("cli.col_code"), "IP", t("cli.col_name")))
+for a in rs:
+    print(row.format(a["id"], t("cli.st_" + a["status"]), t("role." + a["role"]) if a.get("role") else "—",
+                     t("cli.via_invite" if a.get("kind") == "invite" else "cli.via_request"),
+                     a["code"], a["ip"] or "", a["name"] or ""))' "$tmp/body" ;;
       ok|approve|no|deny|rm|revoke|rol|role)
-        [[ "${2:-}" =~ ^[0-9]+$ ]] || die "uso: relay access $act ID"
-        role="${3:-lector}"
+        [[ "${2:-}" =~ ^[0-9]+$ ]] || die "$(m cli.usage_access)"
+        role="${3:-viewer}"
         case "$act" in
           ok|approve) req POST "/api/access/$2/approve" -H 'Content-Type: application/json' \
-                        --data-binary "{\"role\":\"$role\"}"; msg="aceptada como $role" ;;
-          rol|role)   [ -n "${3:-}" ] || die "uso: relay access rol ID lector|editor|admin"
+                        --data-binary "{\"role\":\"$role\"}"; key=cli.accepted_as ;;
+          rol|role)   [ -n "${3:-}" ] || die "$(m cli.usage_access)"
                       req PUT "/api/access/$2" -H 'Content-Type: application/json' \
-                        --data-binary "{\"role\":\"$role\"}"; msg="ahora es $role" ;;
-          no|deny)    req POST "/api/access/$2/deny";    msg="rechazada" ;;
-          *)          req DELETE "/api/access/$2";       msg="revocada" ;;
+                        --data-binary "{\"role\":\"$role\"}"; key=cli.now_role ;;
+          no|deny)    req POST "/api/access/$2/deny";    key=cli.denied ;;
+          *)          req DELETE "/api/access/$2";       key=cli.revoked ;;
         esac
-        ok_or_die; echo "✓ acceso #$2 $msg" ;;
-      *) die "uso: relay access [ls | ok ID [ROL] | no ID | rm ID | rol ID ROL]" ;;
+        ok_or_die
+        python3 -c "$PY_T"'
+a = json.load(open(sys.argv[1])); r = a.get("role")
+print(t(sys.argv[2], id=sys.argv[3], role=t("role." + r) if r else ""))' "$tmp/body" "$key" "$2" ;;
+      *) die "$(m cli.usage_access)" ;;
     esac ;;
   invite)
-    [ -n "${1:-}" ] || die "uso: relay invite NOMBRE [lector|editor|admin]"
-    body="$(python3 -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"role":sys.argv[2]}))' "$1" "${2:-lector}")"
+    [ -n "${1:-}" ] || die "$(m cli.usage_invite)"
+    body="$(python3 -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"role":sys.argv[2]}))' "$1" "${2:-viewer}")"
     req POST /api/invites -H 'Content-Type: application/json' --data-binary "$body"; ok_or_die
-    python3 -c 'import json,sys
-a=json.load(open(sys.argv[1]))
-print(f"✓ invitación #{a["id"]} para {a["name"]} ({a["role"]}). Enlace (solo se muestra ahora):")
+    python3 -c "$PY_T"'
+a = json.load(open(sys.argv[1]))
+print(t("cli.invited", id=a["id"], name=a["name"], role=t("role." + a["role"])))
 print(a["url"])' "$tmp/body" ;;
   -h|--help|help)
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-  *) die "subcomando desconocido: $sub (usa relay help)" ;;
+  *) die "$(m cli.unknown_cmd cmd="$sub")" ;;
 esac

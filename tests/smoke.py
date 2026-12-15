@@ -17,6 +17,7 @@ Opcionales:
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -44,10 +45,10 @@ def free_port() -> int:
 
 
 class Server:
-    def __init__(self, data_file: str, app_dir: str = ROOT, cmd: list | None = None):
+    def __init__(self, data_file: str, app_dir: str = ROOT, cmd: list | None = None, lang: str = "es"):
         self.port = free_port()
         self.base = f"http://{HOST}:{self.port}"
-        env = dict(os.environ, RELAY_DATA=data_file, RELAY_TOKEN=TOKEN,
+        env = dict(os.environ, RELAY_DATA=data_file, RELAY_TOKEN=TOKEN, RELAY_LANG=lang,
                    RELAY_HOST=HOST, RELAY_PORT=str(self.port))
         env.pop("RELAY_NOAUTH", None)
         self.log = tempfile.TemporaryFile()
@@ -811,10 +812,14 @@ def t14_web(srv, tmp):
         dom = owner.open(f"{srv.base}/?k={TOKEN}", loaded)
         eq(owner.errors(), [], "errores de consola (dueño)")
         eq(owner.eval("document.getElementById('code').value"), "echo desde-la-web", "contenido en el editor")
-        for needle in ("Salidas (1)", "Copiar oneliner", f"/r/web.sh?c={key_of(srv, 'web')}&amp;i=1'",
-                       "clave secreta de este canal", "Cambiar clave", "Limpiar salidas",
-                       "Personas con acceso", "Esperando aprobación (", code, "visita-web", "Aceptar",
-                       "Crear invitación", "🛡 Admin"):
+        # el navegador de pruebas está en inglés: la web sale en inglés y sus oneliners
+        # llevan ?l=en porque el servidor de pruebas está en español
+        key = key_of(srv, 'web')
+        eq(owner.eval("document.documentElement.lang"), "en", "idioma por el navegador")
+        for needle in ("Outputs (1)", "Copy one-liner", f"/r/web.sh?c={key}&amp;i=1&amp;l=en'",
+                       "secret key", "Change key", "Clear outputs",
+                       "People with access", "Waiting for approval (", code, "visita-web", "Accept",
+                       "Create invitation", "🛡 Admin", "🌐 Español"):
             ok(needle in dom, f"la página no muestra {needle!r}")
         ok(owner.eval("!document.querySelector('.ro-badge') && !document.body.classList.contains('ro')"),
            "con token no debe estar en solo lectura")
@@ -834,6 +839,15 @@ def t14_web(srv, tmp):
         owner.eval("document.getElementById('people').close()")
         owner.screenshot(os.path.join(tmp, "web.png"))
         ok(os.path.getsize(os.path.join(tmp, "web.png")) > 10000, "captura vacía")
+        # elegir español en el selector (se recuerda en este navegador)
+        owner.eval("const s = document.querySelector('.lang-pick'); s.value = 'es'; s.dispatchEvent(new Event('change'))")
+        time.sleep(1)
+        dom = owner.open(f"{srv.base}/", loaded)
+        eq(owner.eval("document.documentElement.lang"), "es", "idioma elegido")
+        for needle in ("Salidas (1)", "Copiar oneliner", f"/r/web.sh?c={key}&amp;i=1'", "clave secreta de este canal",
+                       "Personas con acceso", "Aceptar"):
+            ok(needle in dom, f"en español, la página no muestra {needle!r}")
+        eq(owner.errors(), [], "errores de consola (español)")
         # /ver con la cookie del dueño: solo lectura
         dom = owner.open(f"{srv.base}/ver", "document.querySelector('.run-item') && document.querySelector('.ro-badge')")
         eq(owner.errors(), [], "errores de consola (/ver)")
@@ -847,7 +861,7 @@ def t14_web(srv, tmp):
     guest = Chrome(exe, tempfile.mkdtemp(dir=tmp))
     try:
         dom = guest.open(f"{srv.base}/", "document.querySelector('.login-card')")
-        ok("Pedir acceso" in dom and "Entrar a Relay" in dom and 'type="password"' in dom, "pantalla de acceso")
+        ok("Request access" in dom and "Sign in to Relay" in dom and 'type="password"' in dom, "pantalla de acceso")
         ok(not guest.eval("document.querySelector('.run-item')"), "sin acceso no se ve nada")
         guest.eval("document.getElementById('req-name').value = 'invitado-web';"
                    "document.getElementById('req-form').requestSubmit()")
@@ -868,6 +882,83 @@ def t14_web(srv, tmp):
         eq(guest.errors(), [], "errores de consola (invitado)")
     finally:
         guest.close()
+
+
+def t16_i18n(srv, tmp):
+    """Catálogos i18n/*.json: mismas claves, variables y plurales que en.json; toda clave usada
+    existe; el idioma llega a la API, a los scripts remotos y al comando relay."""
+    import glob
+    cats = {os.path.basename(f)[:-5]: json.load(open(f, encoding="utf-8"))
+            for f in glob.glob(os.path.join(ROOT, "i18n", "*.json"))}
+    ok("en" in cats and len(cats) >= 2, f"catálogos: {sorted(cats)}")
+    base = cats["en"]
+    ph = lambda v: sorted(set(re.findall(r"\{(\w+)\}", json.dumps(v, ensure_ascii=False))))
+    for code, cat in cats.items():
+        eq(sorted(set(cat) - set(base)), [], f"{code}: claves que no están en en.json")
+        eq(sorted(set(base) - set(cat)), [], f"{code}: faltan claves de en.json")
+        for k, v in base.items():
+            eq(ph(cat[k]), ph(v), f"{code}: variables de {k}")
+            if isinstance(v, dict):
+                ok(isinstance(cat[k], dict) and "other" in cat[k], f"{code}: plural de {k}")
+            else:
+                ok(isinstance(cat[k], str) and cat[k].strip(), f"{code}: {k} vacío")
+        ok(cat.get("_meta.name"), f"{code}: _meta.name")
+        bad = sorted({v for k in cat for v in ph(cat[k])} & {"key", "lang"})
+        eq(bad, [], f"{code}: variables reservadas (chocan con tr(key, lang))")
+    # toda clave literal usada en el código existe en en.json
+    src = {f: open(os.path.join(ROOT, f), encoding="utf-8").read()
+           for f in ("static/index.html", "app.py", "bin/relay")}
+    used = set()
+    used |= set(re.findall(r"\btn?\('([a-z_]+\.[a-z0-9_.]+)'", src["static/index.html"]))
+    used |= set(re.findall(r'data-i18n(?:-ph|-title)?="([^"]+)"', src["static/index.html"]))
+    used |= set(re.findall(r'\btr\("([a-z_]+\.[a-z0-9_.]+)"', src["app.py"]))
+    used |= set(re.findall(r'(?:ApiError|err_response)\(\d+, "([a-z_]+\.[a-z0-9_.]+)"', src["app.py"]))
+    used |= set(re.findall(r'\bm (cli\.[a-z_]+)', src["bin/relay"]))
+    used |= set(re.findall(r'\bt\("(cli\.[a-z_]+)"', src["bin/relay"]))
+    for pre, names in (("shell.", [f"{s}_{x}" for s in ("bash", "powershell", "cmd") for x in ("os", "help")]),
+                       ("run.where_", ["bash", "powershell", "cmd"]),
+                       ("run.sum_", [f"{a}_{b}" for a in ("once", "watch") for b in ("ask", "direct")]),
+                       ("welcome.s", [f"{n}_{x}" for n in "123" for x in ("title", "body")]),
+                       ("role.", ["viewer", "editor", "admin", "viewer_help", "editor_help", "admin_help"]),
+                       ("msg.status_", ["400", "404", "409", "413"]), ("err.need_", ["editor", "admin"]),
+                       ("cli.st_", ["pending", "approved", "denied"])):
+        used |= {pre + n for n in names}
+    used = {k for k in used if not k.endswith(("_", ".")) and k != "welcome.s"}   # prefijos de claves dinámicas
+    ok(len(used) > 250, f"solo se encontraron {len(used)} claves usadas")
+    eq(sorted(k for k in used if k not in base), [], "claves usadas que no existen en en.json")
+    # API: lista de idiomas y catálogos
+    idx = http(srv, "GET", "/i18n", auth=False).json()
+    eq((idx["default"], sorted(l["code"] for l in idx["languages"])), ("es", sorted(cats)), "/i18n")
+    eq(http(srv, "GET", "/i18n/en.json", auth=False).json()["side.title"], "Channels", "/i18n/en.json")
+    eq(http(srv, "GET", "/i18n/xx.json", auth=False).status, 404, "idioma inexistente")
+    # errores en el idioma pedido (cabecera, Accept-Language) o el del servidor
+    eq(http(srv, "GET", "/api/pastes/nada").json()["error"], "no existe 'nada'", "error en el idioma del servidor")
+    eq(http(srv, "GET", "/api/pastes/nada", headers={"X-Relay-Lang": "en"}).json()["error"],
+       "'nada' doesn't exist", "error con X-Relay-Lang")
+    eq(http(srv, "GET", "/api/pastes/nada", headers={"Accept-Language": "en-GB,en;q=0.9"}).json()["error"],
+       "'nada' doesn't exist", "error con Accept-Language")
+    eq(http(srv, "GET", "/api/pastes/nada", headers={"X-Relay-Lang": "fr"}).json()["error"],
+       "no existe 'nada'", "idioma sin catálogo → el del servidor")
+    # scripts remotos y oneliners
+    create(srv, "idi", "echo hola")
+    key = key_of(srv, "idi")
+    ok("¿Ejecutar? [s/N]" in http(srv, "GET", f"/r/idi.sh?c={key}&i=1").text, "runner en español")
+    ok("Run? [y/N]" in http(srv, "GET", f"/r/idi.sh?c={key}&i=1&l=en").text, "runner en inglés (?l=en)")
+    ps = http(srv, "GET", f"/r/idi.ps1?c={key}&i=1").body
+    ok(all(b < 128 for b in ps), ".ps1 en español sigue siendo ASCII")
+    ok("&l=en" in http(srv, "GET", f"/w/idi.sh?c={key}&l=en").text, "el watch pasa el idioma al runner")
+    o_es = http(srv, "GET", "/api/pastes/idi/oneliners").json()
+    o_en = http(srv, "GET", "/api/pastes/idi/oneliners", headers={"X-Relay-Lang": "en"}).json()
+    ok("l=" not in json.dumps(o_es) and all("&l=en" in v for sh in o_en.values() for v in sh.values() if v),
+       "oneliners: ?l= solo si difiere del idioma del servidor")
+    # comando relay
+    env = dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN)
+    relay = os.path.join(ROOT, "bin", "relay")
+    for lang, want in (("en", b"unknown subcommand"), ("es", b"subcomando desconocido"), ("fr", b"unknown subcommand")):
+        p = subprocess.run([relay, "nada"], capture_output=True, env=dict(env, RELAY_LANG=lang), timeout=10)
+        ok(p.returncode == 2 and want in p.stderr, f"relay en {lang}: {p.stderr!r}")
+    p = subprocess.run([relay, "get", "nada"], capture_output=True, env=dict(env, RELAY_LANG="en"), timeout=10)
+    ok(b"doesn't exist" in p.stderr, f"relay pasa su idioma al servidor: {p.stderr!r}")
 
 
 def t15_install(srv, tmp):
@@ -911,7 +1002,7 @@ TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("9", "long-poll", t9_longpoll), ("10", "extremo a extremo (bash)", t10_e2e_bash),
          ("11-12", "watch + relay run", t11_t12_watch_y_relay_run),
          ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
-         ("15", "install.sh", t15_install)]
+         ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n)]
 
 
 def main() -> int:
