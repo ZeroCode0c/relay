@@ -65,8 +65,13 @@ DEMO = {
 FAKE_JS = """(() => {
   const real = location.host, fake = %r;
   const swap = v => JSON.parse(JSON.stringify(v).split(real).join(fake));
-  if (state.config) { state.config.lan_urls = ['http://' + fake.replace(':5000', '') + ':5000']; renderLan(); }
-  if (state.oneliners) state.oneliners = swap(state.oneliners);
+  const list = [{url:'http://' + fake, kind:'lan', iface:'wlan0'},
+                {url:'http://laptop.tail1234.ts.net:5000', kind:'tailscale_name'},
+                {url:'http://100.101.102.103:5000', kind:'tailscale', iface:'tailscale0'}];
+  addresses = () => list;
+  state.base = list[0].url;
+  renderLan();
+  if (state.activeId) loadOneliners(state.activeId);     // pide los oneliners con la dirección de ejemplo
   renderRunCtl(true);
   return true;
 })()""" % FAKE
@@ -101,7 +106,7 @@ def shots(exe, lang):
         time.sleep(wait)
         if fake:
             c.eval(FAKE_JS)
-            time.sleep(0.2)
+            time.sleep(0.6)
         c.screenshot(os.path.join(out, name))
         print("  ✓", os.path.relpath(os.path.join(out, name), ROOT))
 

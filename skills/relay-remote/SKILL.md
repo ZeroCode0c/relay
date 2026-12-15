@@ -31,6 +31,10 @@ arrancarlo con `relay serve` (en segundo plano) y hazlo solo si el usuario acept
    ```bash
    echo 'echo listo' | relay put agente-portatil --shell bash
    relay oneliner agente-portatil bash watch        # o: powershell watch
+   # Si la máquina destino llega al servidor por Tailscale u otra VPN (no por la red
+   # local), pon esa dirección: --base http://100.x.y.z:5000 (o el nombre MagicDNS).
+   # Las direcciones detectadas están en GET /api/config → addresses; ante la duda,
+   # pregunta al usuario por qué red se conecta esa máquina.
    ```
    Pide al usuario que pegue ese oneliner en la máquina destino. El modo **watch** se queda
    esperando nuevas versiones y **pide confirmación antes de cada comando** (`[y/N]` en

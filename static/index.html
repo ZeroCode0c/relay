@@ -203,6 +203,8 @@ textarea.code::placeholder{color:var(--muted)}
 .keynote > span{flex:1;min-width:0}
 .keynote b{color:var(--text);font-weight:600}
 .keynote code{font-family:var(--mono);color:var(--accent)}
+.base-pick{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.base-pick select{max-width:100%}
 .waiting{margin-left:32px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);padding:10px 12px;border:1px dashed var(--border);border-radius:8px;flex-wrap:wrap}
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--blue);animation:pulse 1.6s ease-in-out infinite;flex-shrink:0}
 @keyframes pulse{0%,100%{opacity:.25}50%{opacity:1}}
@@ -650,6 +652,7 @@ const state = {
   unread: 0,             // salidas nuevas que llegaron con otra pestaña abierta
   oneliners: null,
   onelinersErr: null,
+  base: '',              // dirección del servidor que llevan los oneliners (elegible)
   runs: [],              // newest first
   runsLoaded: false,
   lastRunId: null,
@@ -754,17 +757,40 @@ function renderSidebar(){
   $('list').replaceChildren(...items);
 }
 
+// Direcciones del servidor: las que detecta (red local, Tailscale, VPN…) más la de este
+// navegador si no está entre ellas (y no es localhost, que no sirve desde otra PC).
+const isLocalhost = u => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(u);
+function addresses(){
+  const list = ((state.config && state.config.addresses) || []).map(a => Object.assign({}, a));
+  const here = location.origin;
+  if (!isLocalhost(here) && !list.some(a => a.url === here)) list.unshift({url:here, kind:'browser'});
+  return list;
+}
+const addrLabel = a => t('addr.' + a.kind) + (a.iface && a.kind !== 'lan' ? ' · ' + a.iface : '');
+
+function pickBase(){
+  const urls = addresses().map(a => a.url);
+  const saved = store.get('relay.base', '');
+  if (saved && urls.includes(saved)) return saved;              // tu elección
+  if (!isLocalhost(location.origin)) return location.origin;    // la que usas ahora
+  return urls[0] || '';                                         // la primera detectada
+}
+
+function setBase(url){
+  state.base = url;
+  store.set('relay.base', url);
+  if (state.activeId) loadOneliners(state.activeId);
+}
+
 function renderLan(){
-  const urls = (state.config && Array.isArray(state.config.lan_urls)) ? state.config.lan_urls : [];
+  const list = addresses().filter(a => a.kind !== 'virtual');
   const box = $('lan');
-  box.hidden = !urls.length;
+  box.hidden = !list.length;
   box.replaceChildren(
     h('div', {class:'section-label'}, t('lan.title')),
     h('div', {class:'foot-help'}, t('lan.help')),
-    ...urls.map(u => h('div', {class:'lan-url', title:t('lan.web_title'), onclick:() => copyText(u)},
-      h('b', null, t('lan.web')), u)),
-    ...urls.map(u => h('div', {class:'lan-url', title:t('lan.ver_title'),
-                               onclick:() => copyText(u + '/ver')}, h('b', null, t('lan.ver')), u + '/ver')));
+    ...list.map(a => h('div', {class:'lan-url', title:t('lan.web_title'), onclick:() => copyText(a.url)},
+      h('b', null, addrLabel(a)), h('br'), a.url)));
 }
 
 // ── Render: bienvenida / editor ──────────────────────────────────────────────
@@ -922,7 +948,7 @@ function renderRunCtl(force = false){
   const mode = cmdBlocked ? 'interactive' : state.mode;
   const ol = state.oneliners && state.oneliners[shell] ? state.oneliners[shell][mode] : null;
   const lastAt = state.runs.length ? state.runs[0].id : null;
-  const key = JSON.stringify([shell, guessed, state.mode, state.dirty, state.isNew, state.activeId, ol,
+  const key = JSON.stringify([shell, guessed, state.mode, state.dirty, state.isNew, state.activeId, ol, state.base,
     state.onelinersErr, !!state.oneliners, lastAt, state.runsLoaded]);
   if (!force && key === lastCtlKey) return;
   lastCtlKey = key;
@@ -968,6 +994,12 @@ function renderRunCtl(force = false){
   const box = h('div', {class:'q'},
     h('div', {class:'q-title'}, h('span', {class:'q-num'}, '4'), t('run.q4')));
   const inner = h('div', {class:'oneliner'});
+  const addrs = addresses();
+  if (addrs.length > 1) inner.append(h('div', {class:'base-pick'},
+    h('label', {class:'row', style:'gap:8px'}, h('span', null, t('run.base_label')),
+      h('select', {class:'role-select', id:'base-select', onchange:e => setBase(e.target.value)},
+        addrs.map(a => h('option', {value:a.url, selected:a.url === state.base}, addrLabel(a) + ' — ' + a.url)))),
+    h('div', {class:'hint'}, t('run.base_help'))));
   if (state.dirty) inner.append(h('div', {class:'warn'}, t('run.dirty_warn')));
   if (state.onelinersErr) {
     inner.append(h('div', {class:'hint'}, t('run.ol_err', {err:state.onelinersErr}),
@@ -1156,7 +1188,7 @@ async function loadOneliners(id){
   state.onelinersErr = null;
   renderRunCtl();
   try {
-    const o = await api(pasteUrl(id, '/oneliners'));
+    const o = await api(pasteUrl(id, '/oneliners') + (state.base ? '?base=' + enc(state.base) : ''));
     if (state.activeId !== id) return;
     state.oneliners = o;
   } catch (e) {
@@ -1709,6 +1741,7 @@ async function init(){
     state.readOnly = isVer() || !state.config.can_write;
     state.isAdmin = !!state.config.can_admin && !isVer();
     applyRole();
+    state.base = pickBase();
     renderLan();
     if (state.isAdmin && state.config.auth) accessLoop();
   } catch (e) {

@@ -17,6 +17,7 @@ Opcionales:
 from __future__ import annotations
 
 import json
+import urllib.parse
 import re
 import os
 import shutil
@@ -49,6 +50,7 @@ class Server:
         self.port = free_port()
         self.base = f"http://{HOST}:{self.port}"
         env = dict(os.environ, RELAY_DATA=data_file, RELAY_TOKEN=TOKEN, RELAY_LANG=lang,
+                   RELAY_PUBLIC_URL="http://relay.example:8080",
                    RELAY_HOST=HOST, RELAY_PORT=str(self.port))
         env.pop("RELAY_NOAUTH", None)
         self.log = tempfile.TemporaryFile()
@@ -559,6 +561,22 @@ def t8_runners(srv, tmp):
     ok(all(key in v for sh in o.values() for v in sh.values() if v), "todos los oneliners llevan la clave")
     ok(o["powershell"]["watch_direct"].endswith(f"/w/run.ps1?c={key}&direct=1' | iex") and
        o["cmd"]["watch_direct"] is None, "watch directo ps/cmd")
+    # direcciones del servidor: RELAY_PUBLIC_URL primero; los oneliners pueden usar otra (VPN…)
+    addrs = http(srv, "GET", "/api/config").json()["addresses"]
+    eq(addrs[0], {"url": "http://relay.example:8080", "kind": "public_url", "iface": None}, "RELAY_PUBLIC_URL primero")
+    ok(all(a["kind"] in ("public_url", "lan", "tailscale_name", "tailscale", "vpn", "public", "virtual")
+           and a["url"].startswith("http") for a in addrs), f"direcciones: {addrs}")
+    ok(not any(a["url"].startswith(("http://127.", "http://localhost")) for a in addrs), "sin loopback")
+    vpn = "http://100.101.102.103:5000"
+    o = http(srv, "GET", f"/api/pastes/run/oneliners?base={vpn}").json()
+    ok(all(f"'{vpn}/" in v or f'"{vpn}/' in v for sh in o.values() for v in sh.values() if v), "oneliners con ?base=")
+    for bad in ("http://x'y", "http://a b", "ftp://x", "http://x/ruta", "javascript:alert(1)"):
+        eq(http(srv, "GET", "/api/pastes/run/oneliners?base=" + urllib.parse.quote(bad, safe="")).status,
+           400, f"base inválida {bad!r}")
+    env = dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN)
+    p = subprocess.run([os.path.join(ROOT, "bin", "relay"), "oneliner", "run", "bash", "watch", "--base",
+                        "http://laptop.tail1234.ts.net:5000"], capture_output=True, env=env, timeout=10)
+    ok(p.returncode == 0 and b"'http://laptop.tail1234.ts.net:5000/w/run.sh?c=" in p.stdout, f"relay oneliner --base: {p.stdout!r}")
     # oneliners antiguos (con ?k=TOKEN) siguen funcionando
     eq(http(srv, "GET", f"/r/run.sh?k={TOKEN}", auth=False).status, 200, "oneliner antiguo")
     # cambiar la clave invalida los oneliners anteriores
@@ -824,6 +842,21 @@ def t14_web(srv, tmp):
         ok(owner.eval("!document.querySelector('.ro-badge') && !document.body.classList.contains('ro')"),
            "con token no debe estar en solo lectura")
         ok(owner.eval("!document.getElementById('btn-people').hidden"), "el admin ve el botón Personas")
+        # elegir otra dirección del servidor (p. ej. una VPN) cambia el oneliner y se recuerda
+        owner.eval("document.querySelectorAll('.tab')[1].click()")
+        time.sleep(0.5)
+        ok(owner.eval("[...document.querySelectorAll('#base-select option')].some(o => o.value === 'http://relay.example:8080')"),
+           "selector de dirección con RELAY_PUBLIC_URL")
+        owner.eval("const b = document.getElementById('base-select'); b.value = 'http://relay.example:8080';"
+                   "b.dispatchEvent(new Event('change'))")
+        deadline = time.time() + 5
+        while "relay.example:8080/r/web.sh" not in (owner.eval("document.querySelector('.code-box').textContent") or "") \
+                and time.time() < deadline:
+            time.sleep(0.2)
+        ok("relay.example:8080/r/web.sh" in owner.eval("document.querySelector('.code-box').textContent"),
+           "el oneliner usa la dirección elegida")
+        eq(owner.eval("localStorage.getItem('relay.base')"), "http://relay.example:8080", "dirección recordada")
+        owner.eval("localStorage.removeItem('relay.base')")
         ok(int(owner.eval("document.getElementById('people-badge').textContent")) >= 1, "aviso de pendientes")
         # invitar desde el panel
         owner.eval("document.getElementById('btn-people').click();"

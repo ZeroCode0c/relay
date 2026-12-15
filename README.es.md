@@ -193,6 +193,7 @@ Los datos (`pastes.json`) y el token viven junto a `app.py`, se lance desde dond
 | `RELAY_NOAUTH` | — | `1` desactiva el token (no recomendado) |
 | `RELAY_DATA` | `pastes.json` junto a `app.py` | Archivo de datos |
 | `RELAY_DEBUG` | — | `1` registra cada petición en la consola (sin el token) |
+| `RELAY_PUBLIC_URL` | — | Dirección(es) por las que otras PCs llegan al servidor y que no se pueden detectar (dominio, proxy, puerto redirigido), separadas por comas; van primero |
 | `RELAY_LANG` | el del sistema (`LANG`), si no `en` | Idioma del servidor: consola, canal de bienvenida y scripts de quien no elige idioma |
 
 ## Interfaz web
@@ -212,6 +213,8 @@ Pensada para usarse sin tutorial: cada canal se trabaja en **pasos numerados** (
   - *¿Preguntar antes?* **Sí** (muestra el comando y pide `s`) o **No** (directo).
   - Debajo, una frase resume qué va a pasar (en rojo si es *watch directo*), el oneliner y
     su botón de copiar. Al crear un canal, la web salta sola a este paso.
+  - *La otra PC llega a este servidor por:* qué dirección lleva el oneliner (ver
+    [Direcciones del servidor](#direcciones-del-servidor-red-local-tailscale-vpn)).
 - **3 · Salidas:** cada ejecución con resultado (`✓ Bien` / `✗ Error · código N`), host,
   usuario, shell, versión y duración; llegan solas (long-poll). Si esperabas en el paso 2,
   la web salta aquí al llegar una; si estabas en otra pestaña, se marca con `+N`.
@@ -269,6 +272,28 @@ Detalles:
   tuyo difiere del del servidor).
 - Watch: si el canal se borra o su clave cambia, avisa y termina en vez de reintentar.
 
+### Direcciones del servidor (red local, Tailscale, VPN)
+
+El oneliner lleva la dirección por la que la otra PC llega al servidor, y no siempre es la
+IP local: puede que la otra PC solo te alcance por Tailscale o por otra VPN. Relay detecta
+todas las direcciones del equipo y las etiqueta:
+
+| Tipo | Ejemplo |
+|---|---|
+| Configurada (`RELAY_PUBLIC_URL`) | `https://relay.example.com` (dominio, proxy, puerto redirigido) |
+| Red local | `http://192.168.1.10:5000` |
+| Tailscale (nombre) | `http://laptop.tail1234.ts.net:5000` — MagicDNS, no cambia aunque cambie la IP |
+| Tailscale | `http://100.101.102.103:5000` |
+| VPN | Interfaces de WireGuard, OpenVPN, ZeroTier… (`wg*`, `tun*`, `zt*`…) |
+| IP pública · Virtual | Direcciones públicas; redes de Docker / VMs (al final) |
+
+En el paso 4 (*La otra PC llega a este servidor por*) eliges la dirección; la elección se
+recuerda en tu navegador. Por defecto es la que usas en el navegador (si no es
+`localhost`); si no, la primera de la lista. La barra lateral también las muestra, para
+abrir Relay desde otro equipo. Desde la terminal: `relay oneliner CANAL bash watch --base
+http://100.101.102.103:5000`. Ya en la otra PC, el script envía la salida a la misma
+dirección desde la que se descargó.
+
 ## API para terminal (`/p/<slug>`)
 
 Leer requiere rol **lector**; escribir, **editor**. Autentícate con el token maestro o una
@@ -301,6 +326,7 @@ relay serve                                         # arranca el servidor
 relay ls                                            # canales
 echo 'uname -a' | relay run portatil --timeout 300  # escribe, espera, imprime; exit remoto
 relay oneliner portatil powershell watch            # oneliner para pegar en la otra PC
+relay oneliner portatil bash watch --base http://100.101.102.103:5000   # …llegando por una VPN
 relay access                                        # personas con acceso y solicitudes (admin)
 relay access ok 3 editor                            # aceptar con un rol (por defecto lector)
 relay access rol 3 admin                            # cambiar el rol (no: rechazar · rm: quitar)
@@ -323,7 +349,7 @@ la enlaza en `~/.claude/skills/relay-remote`.
 
 | Método | Ruta | Acción |
 |---|---|---|
-| GET | `/api/config` | `{auth, role, me, can_write, can_admin, lan_urls}` — `role`: `admin`, `editor`, `viewer` o `none` (público) |
+| GET | `/api/config` | `{auth, role, me, can_write, can_admin, addresses}` — `role`: `admin`, `editor`, `viewer` o `none`; `addresses`: `[{url, kind, iface}]` (público) |
 | GET | `/api/pastes` | Lista (sin historial) con `rev`, `last_run`… |
 | POST | `/api/pastes` | Crear `{title, lang, content, shell, slug?}` |
 | GET | `/api/pastes/<id>` | Uno, con historial y su `key` (la lista no incluye claves) |
@@ -332,7 +358,7 @@ la enlaza en `~/.claude/skills/relay-remote`.
 | DELETE | `/api/pastes/<id>/history` | Purgar historial |
 | GET | `/api/pastes/<id>/runs?after=&wait=` | Salidas (long-poll ≤30 s) |
 | DELETE | `/api/pastes/<id>/runs` | Borrar salidas |
-| GET | `/api/pastes/<id>/oneliners` | Oneliners por shell y modo (llevan la clave del canal) |
+| GET | `/api/pastes/<id>/oneliners?base=` | Oneliners por shell y modo (llevan la clave del canal); `base` = dirección del servidor a usar |
 | POST | `/api/pastes/<id>/key` | Clave nueva: invalida los oneliners anteriores |
 | POST | `/api/access` | Pedir acceso `{name?}` → `{id, status, code}` + cookie (público) |
 | GET | `/api/access/me?wait=` | Estado de la solicitud propia: `pending`, `approved` (+`role`), `denied`, `none` (público) |

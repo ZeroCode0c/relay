@@ -193,6 +193,7 @@ The data (`pastes.json`) and the token live next to `app.py`, wherever it's laun
 | `RELAY_NOAUTH` | — | `1` disables the token (not recommended) |
 | `RELAY_DATA` | `pastes.json` next to `app.py` | Data file |
 | `RELAY_DEBUG` | — | `1` logs every request to the console (without the token) |
+| `RELAY_PUBLIC_URL` | — | Address(es) other PCs reach the server at that can't be detected (domain, reverse proxy, forwarded port), comma-separated; listed first |
 | `RELAY_LANG` | the system's (`LANG`), else `en` | Server language: console, welcome channel and scripts for those who don't pick one |
 
 ## Web UI
@@ -213,6 +214,8 @@ Designed to be used without a tutorial: each channel is worked in **numbered ste
   - *Ask before running?* **Yes** (shows the command and asks for `y`) or **No** (direct).
   - Below, a sentence sums up what will happen (in red for *direct watch*), then the
     one-liner and its copy button. When you create a channel, the UI jumps to this step.
+  - *The other PC reaches this server at:* which address the one-liner carries (see
+    [Server addresses](#server-addresses-lan-tailscale-vpn)).
 - **3 · Outputs:** each run with its result (`✓ OK` / `✗ Error · code N`), host, user,
   shell, version and duration; they arrive by themselves (long-poll). If you were waiting
   on step 2, the UI jumps here when one arrives; on another tab, it's marked `+N`.
@@ -270,6 +273,28 @@ Details:
 - Watch: if the channel is deleted or its key changes, it says so and exits instead of
   retrying.
 
+### Server addresses (LAN, Tailscale, VPN)
+
+The one-liner carries the address the other PC uses to reach the server, and that isn't
+always the local IP: maybe the other PC only reaches you over Tailscale or another VPN.
+Relay detects every address of the machine and labels it:
+
+| Kind | Example |
+|---|---|
+| Configured (`RELAY_PUBLIC_URL`) | `https://relay.example.com` (domain, proxy, forwarded port) |
+| Local network | `http://192.168.1.10:5000` |
+| Tailscale (name) | `http://laptop.tail1234.ts.net:5000` — MagicDNS, doesn't change if the IP does |
+| Tailscale | `http://100.101.102.103:5000` |
+| VPN | WireGuard, OpenVPN, ZeroTier… interfaces (`wg*`, `tun*`, `zt*`…) |
+| Public IP · Virtual | Public addresses; Docker / VM networks (listed last) |
+
+In step 4 (*The other PC reaches this server at*) you pick the address; the choice is
+remembered in your browser. By default it's the one you're using in the browser (if it
+isn't `localhost`), otherwise the first one in the list. The sidebar lists them too, to
+open Relay from another device. From the terminal: `relay oneliner SLUG bash watch --base
+http://100.101.102.103:5000`. Once a script runs on the other PC, it posts its output to
+the same address it was downloaded from.
+
 ## Terminal API (`/p/<slug>`)
 
 Reading requires the **viewer** role; writing, **editor**. Authenticate with the master
@@ -303,6 +328,7 @@ relay serve                                         # start the server
 relay ls                                            # channels
 echo 'uname -a' | relay run laptop --timeout 300    # write, wait, print; remote exit code
 relay oneliner laptop powershell watch              # one-liner to paste on the other PC
+relay oneliner laptop bash watch --base http://100.101.102.103:5000   # …reaching the server over a VPN
 relay access                                        # people with access and requests (admin)
 relay access ok 3 editor                            # accept with a role (default viewer)
 relay access role 3 admin                           # change the role (no: reject · rm: remove)
@@ -325,7 +351,7 @@ commands and reads the outputs, and you confirm each one. `install.sh` links it 
 
 | Method | Path | Action |
 |---|---|---|
-| GET | `/api/config` | `{auth, role, me, can_write, can_admin, lan_urls}` — `role`: `admin`, `editor`, `viewer` or `none` (public) |
+| GET | `/api/config` | `{auth, role, me, can_write, can_admin, addresses}` — `role`: `admin`, `editor`, `viewer` or `none`; `addresses`: `[{url, kind, iface}]` (public) |
 | GET | `/api/pastes` | List (no history) with `rev`, `last_run`… |
 | POST | `/api/pastes` | Create `{title, lang, content, shell, slug?}` |
 | GET | `/api/pastes/<id>` | One, with history and its `key` (the list has no keys) |
@@ -334,7 +360,7 @@ commands and reads the outputs, and you confirm each one. `install.sh` links it 
 | DELETE | `/api/pastes/<id>/history` | Purge history |
 | GET | `/api/pastes/<id>/runs?after=&wait=` | Outputs (long-poll ≤30 s) |
 | DELETE | `/api/pastes/<id>/runs` | Delete outputs |
-| GET | `/api/pastes/<id>/oneliners` | One-liners per shell and mode (carry the channel key) |
+| GET | `/api/pastes/<id>/oneliners?base=` | One-liners per shell and mode (carry the channel key); `base` = server address to use |
 | POST | `/api/pastes/<id>/key` | New key: invalidates previous one-liners |
 | POST | `/api/access` | Request access `{name?}` → `{id, status, code}` + cookie (public) |
 | GET | `/api/access/me?wait=` | Your own request's status: `pending`, `approved` (+`role`), `denied`, `none` (public) |

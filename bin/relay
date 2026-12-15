@@ -16,7 +16,9 @@
 #   relay wait SLUG [--rev R] [--after ID] [--timeout SEC]
 #   relay out  SLUG                          last output
 #   relay runs SLUG                          run history
-#   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct]
+#   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct] [--base URL]
+#                                         --base: the address the other PC reaches the server at
+#                                         (e.g. a Tailscale IP or name); default: LAN or RELAY_PUBLIC_URL
 #   relay access                             people with access and requests (admin)
 #   relay access ok ID [viewer|editor|admin] approve with a role (default viewer)
 #   relay access no|rm ID                    reject / remove
@@ -173,8 +175,12 @@ case "$sub" in
     slug_ok "${1:-}"; req GET "/o/$1/list"; ok_or_die; cat "$tmp/body" ;;
   oneliner)
     slug_ok "${1:-}"
-    shell="${2:-bash}" mode="${3:-interactive}"
-    req GET "/api/pastes/$1/oneliners"; ok_or_die
+    slug="$1"; shift; base=""; pos=()
+    while [ $# -gt 0 ]; do
+      case "$1" in --base) base="${2:?}"; shift 2 ;; *) pos+=("$1"); shift ;; esac
+    done
+    shell="${pos[0]:-bash}" mode="${pos[1]:-interactive}"
+    req GET "/api/pastes/$slug/oneliners" -G ${base:+--data-urlencode "base=$base"}; ok_or_die
     python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])); v=d.get(sys.argv[2],{}).get(sys.argv[3])
 sys.exit("relay: " + sys.argv[4]) if not v else print(v)' "$tmp/body" "$shell" "$mode" "$(m cli.combo)" ;;

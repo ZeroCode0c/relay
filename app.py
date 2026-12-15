@@ -44,12 +44,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -68,6 +70,9 @@ DATA_FILE  = os.environ.get("RELAY_DATA") or os.path.join(BASE_DIR, "pastes.json
 TOKEN_FILE = os.path.join(BASE_DIR, ".relay-token")
 HOST       = os.environ.get("RELAY_HOST", "0.0.0.0")
 PORT       = int(os.environ.get("RELAY_PORT", "5000"))
+# Direcciones por las que otras PCs llegan al servidor y que no se pueden detectar
+# (proxy, dominio, puerto redirigido…). Separadas por comas; van primero en la lista.
+PUBLIC_URLS = [u.strip().rstrip("/") for u in os.environ.get("RELAY_PUBLIC_URL", "").split(",") if u.strip()]
 DEBUG      = os.environ.get("RELAY_DEBUG") == "1"
 NOAUTH     = os.environ.get("RELAY_NOAUTH") == "1"
 
@@ -738,11 +743,98 @@ def lan_ip() -> str | None:
         return None
 
 
+# ── Direcciones del servidor (para elegir cuál llevan los oneliners) ─────────
+
+VPN_IF     = ("tailscale", "wg", "tun", "tap", "utun", "zt", "nordlynx", "proton", "ppp", "ipsec")
+VIRTUAL_IF = ("docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "lxc", "lxd", "cni", "flannel",
+              "podman", "cali", "vEthernet")
+CGNAT      = ipaddress.ip_network("100.64.0.0/10")          # Tailscale y otras VPN «carrier-grade»
+KIND_ORDER = ("public_url", "lan", "tailscale_name", "tailscale", "vpn", "public", "virtual")
+BASE_RE    = re.compile(r"^https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
+_addr_cache: dict = {"at": 0.0, "list": []}
+
+
+def _run(cmd: list) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _interfaces() -> list:
+    """[(interfaz, ipv4)] con `ip` (Linux) o `ifconfig` (macOS/BSD); si no, la IP de salida."""
+    out = []
+    for line in _run(["ip", "-4", "-o", "addr", "show"]).splitlines():
+        parts = line.split()
+        if len(parts) > 3 and parts[2] == "inet":
+            out.append((parts[1], parts[3].split("/")[0]))
+    if not out:
+        name = ""
+        for line in _run(["ifconfig"]).splitlines():
+            if line and not line[0].isspace():
+                name = line.split(":")[0].split()[0]
+            m = re.search(r"\binet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", line)
+            if m:
+                out.append((name, m.group(1)))
+    if not out and lan_ip():
+        out.append(("", lan_ip()))
+    return out
+
+
+def _kind(iface: str, ip: str) -> str | None:
+    a = ipaddress.ip_address(ip)
+    if a.is_loopback or a.is_link_local:
+        return None
+    if iface.startswith("tailscale") or a in CGNAT:
+        return "tailscale" if iface.startswith("tailscale") or not iface.startswith(VPN_IF) else "vpn"
+    if iface.startswith(VPN_IF):
+        return "vpn"
+    if iface.startswith(VIRTUAL_IF):
+        return "virtual"
+    return "lan" if a.is_private else "public"
+
+
+def _tailscale_name() -> str | None:
+    """Nombre MagicDNS de esta máquina en Tailscale (no cambia aunque cambie la IP)."""
+    try:
+        d = json.loads(_run(["tailscale", "status", "--json"]) or "{}")
+    except ValueError:
+        return None
+    name = ((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    return name if d.get("BackendState") == "Running" and name else None
+
+
+def server_addresses() -> list:
+    """[{url, kind, iface}] por orden de preferencia: configuradas, red local, Tailscale,
+    otras VPN, públicas y virtuales (Docker, VMs). Se recalcula cada 30 s (una VPN puede
+    conectarse con el servidor ya en marcha)."""
+    if time.time() - _addr_cache["at"] < 30:
+        return _addr_cache["list"]
+    items = [{"url": u, "kind": "public_url", "iface": None} for u in PUBLIC_URLS]
+    primary = lan_ip()
+    found = [(n, ip, _kind(n, ip)) for n, ip in _interfaces()]
+    found.sort(key=lambda x: (x[1] != primary,))                    # la IP de salida, primero
+    ts = _tailscale_name() if any(k == "tailscale" for *_, k in found) else None
+    if ts:
+        items.append({"url": f"http://{ts}:{PORT}", "kind": "tailscale_name", "iface": None})
+    items += [{"url": f"http://{ip}:{PORT}", "kind": k, "iface": n or None} for n, ip, k in found if k]
+    seen, uniq = set(), []
+    for it in sorted(items, key=lambda it: KIND_ORDER.index(it["kind"])):
+        if it["url"] not in seen:
+            seen.add(it["url"])
+            uniq.append(it)
+    _addr_cache.update(at=time.time(), list=uniq)
+    return uniq
+
+
 def base_url() -> str:
-    """URL con la que otras PCs llegan al servidor (evita 'localhost' en los oneliners)."""
+    """URL con la que otras PCs llegan al servidor (evita 'localhost' en los oneliners):
+    la del navegador; si es localhost, RELAY_PUBLIC_URL o la IP de la red local."""
     host = request.host
     name, _, port = host.rpartition(":") if host.count(":") == 1 else (host, "", "")
     if (name or host) in ("localhost", "127.0.0.1", "[::1]"):
+        if PUBLIC_URLS:
+            return PUBLIC_URLS[0]
         ip = lan_ip()
         if ip:
             return f"http://{ip}:{port or PORT}"
@@ -1192,14 +1284,13 @@ def clear_output(slug):
 
 @app.get("/api/config", access="public")
 def api_config():
-    ip = lan_ip()
     role = current_role()
     a = None if role in ("none",) or token_ok(request_token()) else current_access()
     me = ({"id": a["id"], "name": a.get("name"), "kind": a.get("kind")} if a
           else ({"name": None, "kind": "token"} if role == "admin" else None))
     return jsonify(auth=TOKEN is not None, role=role, me=me,
                    can_write=role in ("editor", "admin"), can_admin=role == "admin",
-                   lan_urls=[f"http://{ip}:{PORT}"] if ip else [])
+                   addresses=server_addresses())
 
 
 @app.get("/api/pastes")
@@ -1317,9 +1408,12 @@ def api_clear_runs(pid):
 
 @app.get("/api/pastes/<pid>/oneliners")
 def api_oneliners(pid):
+    base = request.args.get("base")
+    if base is not None and not BASE_RE.match(base):
+        raise ApiError(400, "err.bad_base")
     with store.lock:
         key = store.get(pid)["key"]
-    return jsonify(oneliners(pid, base_url(), key, req_lang()))
+    return jsonify(oneliners(pid, base or base_url(), key, req_lang()))
 
 
 @app.post("/api/pastes/<pid>/key")
