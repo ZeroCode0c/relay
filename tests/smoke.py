@@ -158,15 +158,17 @@ def bash_run(srv, slug, timeout=30) -> subprocess.CompletedProcess:
 class Watcher:
     """Oneliner watch de bash dentro de `script` (pseudo-TTY); responde 's' a cada prompt."""
 
-    def __init__(self, srv, slug, direct=False):
-        url = f"{srv.base}/w/{slug}.sh?c={key_of(srv, slug)}" + ("&direct=1" if direct else "")
+    def __init__(self, srv, slug, direct=False, sudo_password=None, env=None):
+        url = (f"{srv.base}/w/{slug}.sh?c={key_of(srv, slug)}" + ("&direct=1" if direct else "")
+               + ("&sudo=1" if sudo_password is not None else ""))
         self.buf = b""
         self.answered = 0
+        self.sudo_password = sudo_password
         self.lock = threading.Lock()
         self.proc = subprocess.Popen(
             ["script", "-qfc", f"bash -c \"$(curl -fsS '{url}')\"", "/dev/null"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            start_new_session=True)
+            start_new_session=True, env=env)
         threading.Thread(target=self._pump, daemon=True).start()
         self.wait_for(b"vigilando", 10)
 
@@ -177,6 +179,10 @@ class Watcher:
                 return
             with self.lock:
                 self.buf += chunk
+                if self.sudo_password is not None and "contraseña de sudo".encode() in self.buf:
+                    self.proc.stdin.write(self.sudo_password.encode() + b"\n")   # una sola vez
+                    self.proc.stdin.flush()
+                    self.sudo_password = None
                 prompts = self.buf.count("¿Ejecutar?".encode())
                 while self.answered < prompts:
                     self.proc.stdin.write(b"s\n")
@@ -683,6 +689,8 @@ def t11_t12_watch_y_relay_run(srv, tmp):
         eq(len(http(srv, "GET", "/api/pastes/wk/runs").json()["runs"]), 1, "clave cambiada: no ejecuta más")
     finally:
         w.stop()
+    # watch con sudo (como el askpass de moonshell), con un sudo falso en el PATH
+    t11_sudo(srv, tmp)
     p = subprocess.run([relay, "run", "w", "--timeout", "2"], input=b"echo nadie\n",
                        capture_output=True, env=env, timeout=30)
     eq(p.returncode, 124, "sin watch → 124")
@@ -691,6 +699,81 @@ def t11_t12_watch_y_relay_run(srv, tmp):
     ok(p.returncode == 0 and b"  w " in p.stdout, "relay ls")
     p = subprocess.run([relay, "oneliner", "w", "powershell", "watch"], capture_output=True, env=env)
     ok(p.returncode == 0 and b"irm '" in p.stdout, "relay oneliner")
+
+
+FAKE_SUDO = r"""#!/usr/bin/env bash
+# sudo falso para las pruebas: contraseña «secreto», ticket = archivo $FAKE_SUDO_DIR/ticket.
+# -S lee la contraseña de stdin; -n falla si no hay ticket; sin ticket y sin -S usa
+# $SUDO_ASKPASS (como el sudo real cuando no hay terminal); -k borra el ticket.
+T="$FAKE_SUDO_DIR/ticket"; S=0; V=0; N=0
+while [ $# -gt 0 ]; do
+  case "$1" in -S) S=1 ;; -v) V=1 ;; -n) N=1 ;; -k) rm -f "$T"; exit 0 ;; -p) shift ;; -A) ;; *) break ;; esac
+  shift
+done
+echo "$*" >>"$FAKE_SUDO_DIR/log"
+if [ ! -f "$T" ]; then
+  if [ $S = 1 ]; then IFS= read -r pw
+  elif [ $N = 1 ]; then echo "sudo: a password is required" >&2; exit 1
+  elif [ -n "$SUDO_ASKPASS" ]; then pw=$("$SUDO_ASKPASS" "Password:"); echo askpass >>"$FAKE_SUDO_DIR/log"
+  else echo "sudo: no tty and no askpass" >&2; exit 1; fi
+  [ "$pw" = secreto ] || { echo "Sorry, try again." >&2; exit 1; }
+  touch "$T"
+fi
+[ $V = 1 ] && exit 0
+exec "$@"
+"""
+
+
+def t11_sudo(srv, tmp):
+    """Watch con sudo: pide la contraseña una vez, los comandos usan sudo sin preguntar
+    (ticket renovado o SUDO_ASKPASS) y al cerrar se borra la contraseña y se hace sudo -k."""
+    fake = os.path.join(tmp, "fake-sudo")
+    run_dir = os.path.join(tmp, "runtime")
+    os.makedirs(fake)
+    os.makedirs(run_dir, mode=0o700)
+    with open(os.path.join(fake, "sudo"), "w") as f:
+        f.write(FAKE_SUDO)
+    os.chmod(os.path.join(fake, "sudo"), 0o755)
+    env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], FAKE_SUDO_DIR=fake,
+               XDG_RUNTIME_DIR=run_dir)
+    create(srv, "ws", "sudo -n echo con-sudo-n; sudo echo con-sudo")
+    w = Watcher(srv, "ws", direct=True, sudo_password="secreto", env=env)
+    try:
+        w.wait_for("sudo listo".encode(), 10)
+        sess = [d for d in os.listdir(run_dir) if d.startswith("relay-sudo.")]
+        eq(len(sess), 1, "directorio privado de la sesión sudo")
+        sd = os.path.join(run_dir, sess[0])
+        eq(oct(os.stat(sd).st_mode & 0o777), "0o700", "permisos del directorio de la sesión")
+        runs = wait_runs(srv, "ws", 1)
+        eq(runs[0]["output"], "con-sudo-n\ncon-sudo\n", "comandos con sudo y sudo -n sin preguntar")
+        eq(runs[0]["exit"], 0, "exit con sudo")
+        # sin ticket (otro tty, caducado…): el sudo del comando usa SUDO_ASKPASS
+        http(srv, "POST", "/p/ws", f"rm -f {fake}/ticket; sudo -A echo por-askpass")
+        runs = wait_runs(srv, "ws", 2)
+        ok("por-askpass" in runs[0]["output"], f"sudo por askpass: {runs[0]['output']!r}")
+        eq(w.buf.count("contraseña de sudo".encode()), 1, "la contraseña se pide una sola vez")
+        # cerrar (clave nueva → el watch termina): se borra la contraseña y sudo -k
+        http(srv, "POST", "/api/pastes/ws/key")
+        http(srv, "POST", "/p/ws", "echo fin")
+        w.proc.wait(timeout=15)
+        ok(not os.path.exists(sd), "al salir se borra la contraseña")
+        ok(not os.path.exists(os.path.join(fake, "ticket")), "al salir se hace sudo -k")
+    finally:
+        w.stop()
+    # contraseña incorrecta 3 veces → sigue sin sudo (no se guarda nada)
+    w = Watcher(srv, "ws", direct=True, sudo_password="mala", env=env)
+    try:
+        w.wait_for("contraseña incorrecta".encode(), 10)
+        ok(not [d for d in os.listdir(run_dir) if d.startswith("relay-sudo.")], "contraseña mala: nada guardado")
+    finally:
+        w.stop()
+    # el oneliner con sudo solo existe para bash
+    o = http(srv, "GET", "/api/pastes/ws/oneliners").json()
+    ok("sudo=1" in o["bash"]["watch_sudo"] and "direct=1&sudo=1" in o["bash"]["watch_direct_sudo"]
+       and o["powershell"]["watch_sudo"] is None and o["cmd"]["watch_sudo"] is None, "oneliners con sudo")
+    p = subprocess.run([os.path.join(ROOT, "bin", "relay"), "oneliner", "ws", "bash", "watch", "--sudo"],
+                       capture_output=True, env=dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN), timeout=10)
+    ok(p.returncode == 0 and b"/w/ws.sh?c=" in p.stdout and b"sudo=1" in p.stdout, f"relay oneliner --sudo: {p.stdout!r}")
 
 
 def t13_powershell(srv, tmp):

@@ -273,6 +273,27 @@ Details:
 - Watch: if the channel is deleted or its key changes, it says so and exits instead of
   retrying.
 
+### sudo on the other PC (watch sessions)
+
+`sudo` keeps its "ticket" per terminal or per process, so a ticket from one command
+doesn't reach the next ones, and a command running without a terminal can't ask for the
+password at all. For bash watch sessions, tick **Allow sudo in this session** in step 2
+(or `relay oneliner SLUG bash watch --sudo`, i.e. `…/w/channel.sh?c=KEY&sudo=1`):
+
+1. When the line starts, the other PC asks **once** for the sudo password and checks it
+   with `sudo -S -v` (Enter = continue without sudo; 3 tries).
+2. For the session it keeps the password in a private directory in memory
+   (`$XDG_RUNTIME_DIR`, else `/dev/shm`; mode 0700), renews the ticket **before every
+   command and every 4 minutes**, and exports **`SUDO_ASKPASS`** for any `sudo` that runs
+   without a terminal. So `sudo …` and `sudo -n …` just work in every command.
+3. When the watch ends (Ctrl+C, key changed, channel deleted) it deletes the password and
+   runs `sudo -k`. If it's killed abruptly, the keep-alive notices within 4 minutes and
+   cleans up.
+
+Same idea as moonshell's askpass helper. Only for bash
+(Linux, macOS, WSL); use it only on channels and PCs you control: while it's open,
+whoever can edit the channel can run commands as root there.
+
 ### Server addresses (LAN, Tailscale, VPN)
 
 The one-liner carries the address the other PC uses to reach the server, and that isn't
@@ -475,7 +496,7 @@ translated errors and scripts). The PowerShell one is skipped without `pwsh`; wi
 
 - The output is sent at the end of each run (no streaming).
 - The command has no TTY: programs that ask for a password or go full-screen don't work
-  well (in bash, `sudo` can still ask through `/dev/tty`).
+  well. For `sudo`, use a watch session with sudo (see above).
 - Watch doesn't exist for cmd (use PowerShell).
 - The runner waits for the command's output to close: if you start a background server
   that inherits stdout, the run never ends. Detach it:

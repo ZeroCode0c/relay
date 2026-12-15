@@ -272,6 +272,26 @@ Detalles:
   tuyo difiere del del servidor).
 - Watch: si el canal se borra o su clave cambia, avisa y termina en vez de reintentar.
 
+### sudo en la otra PC (sesiones watch)
+
+`sudo` guarda su "ticket" por terminal o por proceso, así que el de un comando no llega a
+los siguientes, y un comando sin terminal ni siquiera puede pedir la contraseña. En las
+sesiones watch de bash, marca **Permitir sudo en esta sesión** en el paso 2 (o
+`relay oneliner CANAL bash watch --sudo`, es decir `…/w/canal.sh?c=CLAVE&sudo=1`):
+
+1. Al arrancar la línea, la otra PC pide **una vez** la contraseña de sudo y la comprueba
+   con `sudo -S -v` (Enter = seguir sin sudo; 3 intentos).
+2. Durante la sesión guarda la contraseña en un directorio privado en memoria
+   (`$XDG_RUNTIME_DIR`, si no `/dev/shm`; permisos 0700), renueva el ticket **antes de
+   cada comando y cada 4 minutos**, y exporta **`SUDO_ASKPASS`** para cualquier `sudo` que
+   se ejecute sin terminal. Así `sudo …` y `sudo -n …` funcionan en todos los comandos.
+3. Al terminar el watch (Ctrl+C, clave cambiada, canal borrado) borra la contraseña y hace
+   `sudo -k`. Si se corta de golpe, el keep-alive lo detecta en menos de 4 minutos y limpia.
+
+Es la misma idea que el askpass de moonshell. Solo para bash (Linux, macOS, WSL); úsalo
+solo en canales y PCs que controles: mientras esté abierto, quien pueda editar el canal
+puede ejecutar comandos como root ahí.
+
 ### Direcciones del servidor (red local, Tailscale, VPN)
 
 El oneliner lleva la dirección por la que la otra PC llega al servidor, y no siempre es la
@@ -473,7 +493,7 @@ hay `pwsh`; con Nix: `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
 
 - La salida se envía al final de cada ejecución (no en streaming).
 - El comando no tiene TTY: programas que piden contraseña o pantalla completa no van
-  bien (en bash `sudo` sí puede preguntar por `/dev/tty`).
+  bien. Para `sudo`, usa una sesión watch con sudo (ver arriba).
 - Watch no existe para cmd (usa PowerShell).
 - El runner espera a que se cierre la salida del comando: si lanzas un servidor en segundo
   plano que hereda stdout, la ejecución no termina. Desacóplalo:

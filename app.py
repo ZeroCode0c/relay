@@ -861,15 +861,20 @@ def oneliners(slug: str, base: str, key: str, lang: str) -> dict:
         "bash": {"interactive": sh(u("r", "sh", i=1)),
                  "direct":      sh(u("r", "sh")),
                  "watch":       sh(u("w", "sh")),
-                 "watch_direct": sh(u("w", "sh", direct=1))},
+                 "watch_direct": sh(u("w", "sh", direct=1)),
+                 # sesión con sudo: pide la contraseña una vez (ver _watch_sudo_sh)
+                 "watch_sudo":  sh(u("w", "sh", sudo=1)),
+                 "watch_direct_sudo": sh(u("w", "sh", direct=1, sudo=1))},
         "powershell": {"interactive": ps(u("r", "ps1", i=1)),
                        "direct":      ps(u("r", "ps1")),
                        "watch":       ps(u("w", "ps1")),
-                       "watch_direct": ps(u("w", "ps1", direct=1))},
+                       "watch_direct": ps(u("w", "ps1", direct=1)),
+                       "watch_sudo": None, "watch_direct_sudo": None},
         "cmd": {"interactive": cmd(u("r", "cmd", i=1)),
                 "direct":      cmd(u("r", "cmd")),
                 "watch":       None,
-                "watch_direct": None},
+                "watch_direct": None,
+                "watch_sudo": None, "watch_direct_sudo": None},
     }
 
 
@@ -1051,28 +1056,82 @@ def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: st
 RENDER = {"bash": render_sh, "powershell": render_ps, "cmd": render_cmd}
 
 
-def render_watch_sh(slug: str, base: str, key: str, direct: bool, lang: str) -> str:
+def _watch_sudo_sh(lang: str) -> str:
+    """Sesión sudo del watch (como el askpass de moonshell): pide la contraseña UNA vez en
+    la terminal, la valida con `sudo -S -v`, la guarda mientras dure la sesión en un
+    directorio privado en memoria ($XDG_RUNTIME_DIR o /dev/shm, 0700), renueva el ticket
+    antes de cada comando y cada 4 min, y exporta SUDO_ASKPASS para los sudo sin terminal.
+    Al salir borra todo y hace `sudo -k`; si el watch muere de golpe, el keep-alive lo nota
+    (kill -0) y limpia él."""
+    return f"""\
+  __relay_sudo_init() {{
+    command -v sudo >/dev/null 2>&1 || {{ printf '%s\\n' {_sq(tr("watch.sudo_none", lang))} >&2; return 0; }}
+    {{ : >/dev/tty; }} 2>/dev/null || {{ printf '%s\\n' {_sq(tr("watch.sudo_skip", lang))} >&2; return 0; }}
+    local __b="${{XDG_RUNTIME_DIR:-}}" __pw __try
+    {{ [ -n "$__b" ] && [ -d "$__b" ] && [ -w "$__b" ]; }} || __b=/dev/shm
+    {{ [ -d "$__b" ] && [ -w "$__b" ]; }} || __b="${{TMPDIR:-/tmp}}"
+    for __try in 1 2 3; do
+      printf '%s' {_sq(tr("watch.sudo_prompt", lang))} >/dev/tty
+      IFS= read -rs __pw </dev/tty || __pw=""
+      printf '\\n' >/dev/tty
+      if [ -z "$__pw" ]; then printf '%s\\n' {_sq(tr("watch.sudo_skip", lang))} >&2; return 0; fi
+      if printf '%s\\n' "$__pw" | sudo -S -p '' -v 2>/dev/null; then
+        __relay_sd=$(umask 077; mktemp -d "$__b/relay-sudo.XXXXXX") || return 0
+        (umask 077; printf '%s\\n' "$__pw" >"$__relay_sd/pw"
+         printf '#!/bin/sh\\nexec cat %s\\n' "'$__relay_sd/pw'" >"$__relay_sd/askpass")
+        chmod 700 "$__relay_sd/askpass"
+        export SUDO_ASKPASS="$__relay_sd/askpass"
+        local __me=$$
+        ( while sleep 240 && kill -0 "$__me" 2>/dev/null; do
+            sudo -S -p '' -v <"$__relay_sd/pw" >/dev/null 2>&1 || break
+          done
+          kill -0 "$__me" 2>/dev/null || rm -rf "$__relay_sd" ) >/dev/null 2>&1 &
+        __relay_ka=$!
+        __pw=""
+        printf '\\033[32m%s\\033[0m\\n' {_sq(tr("watch.sudo_ok", lang))} >&2
+        return 0
+      fi
+      printf '%s\\n' {_sq(tr("watch.sudo_bad", lang))} >&2
+    done
+    printf '%s\\n' {_sq(tr("watch.sudo_skip", lang))} >&2
+  }}
+  __relay_sudo_refresh() {{ [ -n "$__relay_sd" ] && sudo -S -p '' -v <"$__relay_sd/pw" >/dev/null 2>&1; return 0; }}
+  __relay_sudo_end() {{
+    [ -n "$__relay_ka" ] && kill "$__relay_ka" 2>/dev/null
+    if [ -n "$__relay_sd" ]; then rm -rf "$__relay_sd"; sudo -k 2>/dev/null; fi
+    __relay_sd=""; __relay_ka=""
+  }}
+"""
+
+
+def render_watch_sh(slug: str, base: str, key: str, direct: bool, lang: str, sudo: bool = False) -> str:
     url = _url(base, f"/r/{slug}.sh", c=key, i=0 if direct else 1, l=_lang_param(lang))
     how = tr("watch.how_direct" if direct else "watch.how_ask", lang)
+    sudo_fns = _watch_sudo_sh(lang) if sudo else ""
+    sudo_start = "  __relay_sudo_init\n" if sudo else ""
+    sudo_refresh = "__relay_sudo_refresh; " if sudo else ""
+    cleanup = '__relay_sudo_end; rm -f "$__relay_h"' if sudo else 'rm -f "$__relay_h"'
     return f"""\
-# Relay watch{" directo" if direct else ""} · canal {slug}
+# Relay watch{" directo" if direct else ""}{" + sudo" if sudo else ""} · canal {slug}
 __relay_watch() {{
-  local __relay_h __relay_s __relay_nr __relay_code __relay_rev=0
-  __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
-  trap 'rm -f "$__relay_h"; echo; exit 130' INT
+  local __relay_s __relay_nr __relay_code __relay_rev=0
+  __relay_h="" __relay_sd="" __relay_ka=""        # globales: la limpieza (EXIT) corre tras la función
+{sudo_fns}  __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
+  trap '{cleanup}' EXIT
+  trap 'echo; exit 130' INT TERM HUP
   printf '\\033[36m%s\\033[0m\\n' {_sq(tr("watch.start", lang, slug=slug, how=how))} >&2
-  while :; do
+{sudo_start}  while :; do
     __relay_s=$(curl -sS -m 90 -D "$__relay_h" {_sq(url)}"&after=$__relay_rev&wait=55") || {{ sleep 3; continue; }}
     __relay_code=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^HTTP\\/[0-9.]* \\([0-9]*\\).*/\\1/p' | tail -n 1)
     case "$__relay_code" in
       200|204) ;;
       404) printf '%s\\n' {_sq(tr("watch.gone", lang, slug=slug))} >&2
-           rm -f "$__relay_h"; trap - INT; return 1 ;;
+           return 1 ;;
       *) sleep 3; continue ;;
     esac
     __relay_nr=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^[Xx]-[Rr]ev: *//p' | tail -n 1)
     [ -n "$__relay_nr" ] && __relay_rev=$__relay_nr
-    [ "$__relay_code" = 200 ] && [ -n "$__relay_s" ] && bash -c "$__relay_s"
+    [ "$__relay_code" = 200 ] && [ -n "$__relay_s" ] && {{ {sudo_refresh}bash -c "$__relay_s"; }}
   done
 }}
 __relay_watch
@@ -1157,8 +1216,9 @@ def watcher(name):
         key = p["key"]
         shell = RUN_EXT.get(ext) if ext else detect_shell(p)
     direct = request.args.get("direct", "") in ("1", "true", "s", "y")
+    sudo = request.args.get("sudo", "") in ("1", "true", "s", "y")
     if shell == "bash":
-        return text(render_watch_sh(slug, base_url(), key, direct, req_lang()))
+        return text(render_watch_sh(slug, base_url(), key, direct, req_lang(), sudo))
     if shell == "powershell":
         return text(render_watch_ps(slug, base_url(), key, direct, req_lang()))
     raise ApiError(400, "err.watch_shell")

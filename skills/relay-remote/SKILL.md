@@ -71,9 +71,16 @@ Otros subcomandos: `relay out SLUG` (última salida), `relay runs SLUG` (histori
 - **Un paso cada vez.** Lanza comandos pequeños, lee la salida y decide el siguiente; no
   encadenes scripts largos a ciegas.
 - **No interactivos.** No hay stdin útil ni TTY para el comando: evita editores, pagers y
-  prompts. Usa `git --no-pager`, `| cat`, `-y`/`--yes` solo con permiso, `sudo -n` (si
-  falla, pide al usuario que lo haga él). Pon límites a lo que puede no terminar
-  (`timeout 30 ...`, `ping -c 4`, `Test-Connection -Count 4`).
+  prompts. Usa `git --no-pager`, `| cat`, `-y`/`--yes` solo con permiso. Pon límites a lo
+  que puede no terminar (`timeout 30 ...`, `ping -c 4`, `Test-Connection -Count 4`).
+- **sudo.** Sin más, cada comando con `sudo` pediría la contraseña en la otra PC (o
+  fallaría). Si la tarea necesita sudo en Linux/macOS, entrega un watch **con sesión
+  sudo**: `relay oneliner SLUG bash watch --sudo`. Al arrancar, el usuario escribe la
+  contraseña una vez en esa PC; desde ahí `sudo …` / `sudo -n …` funcionan en todos los
+  comandos mientras el watch siga abierto (renueva el ticket y exporta SUDO_ASKPASS).
+  Explica antes al usuario qué implica (sus comandos podrán correr como root mientras
+  esté abierto) y pídele permiso. Sin sesión sudo, usa `sudo -n` y, si falla, pídele que
+  lo ejecute él o que relance el watch con `--sudo`.
 - **Procesos que se quedan corriendo (servidores, daemons).** El runner espera a que se
   cierre la salida del comando: un proceso en segundo plano que herede stdout/stderr lo deja
   colgado hasta el timeout. Desacóplalo del todo y comprueba aparte que responde:

@@ -203,6 +203,11 @@ textarea.code::placeholder{color:var(--muted)}
 .keynote > span{flex:1;min-width:0}
 .keynote b{color:var(--text);font-weight:600}
 .keynote code{font-family:var(--mono);color:var(--accent)}
+.sudo-opt{margin-left:32px;display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--card);cursor:pointer}
+.sudo-opt input{margin-top:3px;accent-color:var(--blue)}
+.sudo-opt span{display:flex;flex-direction:column;gap:3px}
+.sudo-opt b{font-size:13px}
+.sudo-opt small{font-size:11px;color:var(--dim);line-height:1.45}
 .base-pick{display:flex;flex-direction:column;gap:4px;font-size:12px}
 .base-pick select{max-width:100%}
 .waiting{margin-left:32px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);padding:10px 12px;border:1px dashed var(--border);border-radius:8px;flex-wrap:wrap}
@@ -286,7 +291,7 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
   .tab{padding:9px 8px;font-size:12px}
   .pane-scroll{padding:16px}
   textarea.code{padding:12px 16px}
-  .choices,.q-sub,.summary,.oneliner,.waiting{margin-left:0}
+  .choices,.q-sub,.summary,.oneliner,.waiting,.sudo-opt{margin-left:0}
   .choices{grid-template-columns:minmax(0,1fr)}
   .title-input{flex:1 1 100%;min-width:0;font-size:18px}
   .q-title{font-size:13px}
@@ -658,6 +663,7 @@ const state = {
   lastRunId: null,
   openRuns: new Set(),
   mode: MODES.includes(storedMode) ? storedMode : 'interactive',
+  sudo: store.get('relay.sudo', '0') === '1',   // watch con sesión sudo (solo bash)
   loggedOut: false,
   access: [],            // solicitudes de acceso (panel del dueño)
   accessLoop: null,
@@ -946,9 +952,10 @@ function renderRunCtl(force = false){
   const {shell, guessed} = effectiveShell();
   const cmdBlocked = shell === 'cmd' && isWatch(state.mode);
   const mode = cmdBlocked ? 'interactive' : state.mode;
-  const ol = state.oneliners && state.oneliners[shell] ? state.oneliners[shell][mode] : null;
+  const sudoOn = state.sudo && shell === 'bash' && isWatch(mode);
+  const ol = state.oneliners && state.oneliners[shell] ? state.oneliners[shell][mode + (sudoOn ? '_sudo' : '')] : null;
   const lastAt = state.runs.length ? state.runs[0].id : null;
-  const key = JSON.stringify([shell, guessed, state.mode, state.dirty, state.isNew, state.activeId, ol, state.base,
+  const key = JSON.stringify([shell, guessed, state.mode, state.sudo, state.dirty, state.isNew, state.activeId, ol, state.base,
     state.onelinersErr, !!state.oneliners, lastAt, state.runsLoaded]);
   if (!force && key === lastCtlKey) return;
   lastCtlKey = key;
@@ -973,7 +980,10 @@ function renderRunCtl(force = false){
       choice(!watch, false, t('run.once'), t('run.once_help'), () => setMode(modeOf(false, direct))),
       choice(watch, shell === 'cmd', t('run.watch'), t(shell === 'cmd' ? 'run.watch_cmd' : 'run.watch_help'),
         () => setMode(modeOf(true, direct)))),
-    cmdBlocked ? h('div', {class:'q-sub'}, t('run.watch_cmd_note')) : null));
+    cmdBlocked ? h('div', {class:'q-sub'}, t('run.watch_cmd_note')) : null,
+    watch && shell === 'bash' ? h('label', {class:'sudo-opt'},
+      h('input', {type:'checkbox', checked:state.sudo, onchange:e => setSudo(e.target.checked)}),
+      h('span', null, h('b', null, t('run.sudo')), h('small', null, t('run.sudo_help')))) : null));
 
   // Pregunta 3: confirmar
   out.push(h('div', {class:'q'},
@@ -1339,6 +1349,12 @@ async function rotateKey(){
     if (state.activeId === id) { state.full = Object.assign({}, state.full || {}, p); loadOneliners(id); }
     toast(t('msg.rotated'));
   } catch (e) { fail(e, t('msg.rotate_fail')); }
+}
+
+function setSudo(on){
+  state.sudo = !!on;
+  store.set('relay.sudo', on ? '1' : '0');
+  renderRunCtl();
 }
 
 function setMode(m){
