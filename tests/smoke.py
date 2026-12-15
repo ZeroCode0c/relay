@@ -1,0 +1,839 @@
+#!/usr/bin/env python3
+"""
+Pruebas de humo de Relay. Solo librería estándar (urllib); no toca los datos reales.
+
+    python3 tests/smoke.py            # todas (PowerShell y Chromium si están disponibles)
+    python3 tests/smoke.py 3 8 10     # solo esas
+
+Arranca app.py en 127.0.0.2:<puerto libre> con RELAY_DATA en un directorio temporal y
+RELAY_TOKEN=testtoken123. (127.0.0.2 es loopback pero no "localhost": así los oneliners
+apuntan al propio servidor de pruebas y no a la IP de la LAN.)
+
+Opcionales:
+  RELAY_SMOKE_PWSH="nix shell nixpkgs#powershell -c pwsh"   comando para PowerShell
+                    (por defecto `pwsh` si está en el PATH; si no, se omite la prueba 13)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOKEN = "testtoken123"
+HOST = "127.0.0.2"
+
+
+# ── utilidades ────────────────────────────────────────────────────────────────
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind((HOST, 0))
+        return s.getsockname()[1]
+
+
+class Server:
+    def __init__(self, data_file: str, app_dir: str = ROOT, cmd: list | None = None):
+        self.port = free_port()
+        self.base = f"http://{HOST}:{self.port}"
+        env = dict(os.environ, RELAY_DATA=data_file, RELAY_TOKEN=TOKEN,
+                   RELAY_HOST=HOST, RELAY_PORT=str(self.port))
+        env.pop("RELAY_NOAUTH", None)
+        self.log = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(cmd or [sys.executable, os.path.join(app_dir, "app.py")],
+                                     env=env, stdout=self.log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError("el servidor terminó al arrancar:\n" + self.output())
+            try:
+                with socket.create_connection((HOST, self.port), timeout=0.5):
+                    return
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError("el servidor no arrancó a tiempo")
+
+    def output(self) -> str:
+        self.log.seek(0)
+        return self.log.read().decode("utf-8", "replace")
+
+    def stop(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+class Resp:
+    def __init__(self, status, headers, body: bytes):
+        self.status, self.headers, self.body = status, headers, body
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8")
+
+    def json(self):
+        return json.loads(self.body)
+
+
+def http(srv: Server, method: str, path: str, body=None, headers=None, auth=True,
+         timeout=30) -> Resp:
+    h = dict(headers or {})
+    if auth and "X-Token" not in h and "Cookie" not in h:
+        h["X-Token"] = TOKEN
+    data = body
+    if isinstance(body, (dict, list)):
+        data = json.dumps(body).encode()
+        h.setdefault("Content-Type", "application/json")
+    elif isinstance(body, str):
+        data = body.encode()
+        h.setdefault("Content-Type", "text/plain; charset=utf-8")
+    req = urllib.request.Request(srv.base + path, data=data, headers=h, method=method)
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            return Resp(r.status, r.headers, r.read())
+    except urllib.error.HTTPError as e:
+        return Resp(e.code, e.headers, e.read())
+
+
+def eq(got, want, what=""):
+    if got != want:
+        raise AssertionError(f"{what}: se esperaba {want!r}, llegó {got!r}")
+
+
+def ok(cond, what):
+    if not cond:
+        raise AssertionError(what)
+
+
+def create(srv, slug, content="", **kw):
+    r = http(srv, "POST", "/api/pastes", {"slug": slug, "title": slug, "content": content, **kw})
+    eq(r.status, 201, f"crear {slug}")
+    return r.json()
+
+
+def runner_cmd(srv, slug, ext="sh", **params):
+    """URL del runner tal como la usan las otras PCs: sin token."""
+    q = "&".join(f"{k}={v}" for k, v in params.items())
+    return f"{srv.base}/r/{slug}.{ext}" + (f"?{q}" if q else "")
+
+
+def bash_run(srv, slug, timeout=30) -> subprocess.CompletedProcess:
+    url = runner_cmd(srv, slug)
+    return subprocess.run(["bash", "-c", f"bash -c \"$(curl -fsS '{url}')\""],
+                          capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+
+class Watcher:
+    """Oneliner watch de bash dentro de `script` (pseudo-TTY); responde 's' a cada prompt."""
+
+    def __init__(self, srv, slug, direct=False):
+        url = f"{srv.base}/w/{slug}.sh" + ("?direct=1" if direct else "")
+        self.buf = b""
+        self.answered = 0
+        self.lock = threading.Lock()
+        self.proc = subprocess.Popen(
+            ["script", "-qfc", f"bash -c \"$(curl -fsS '{url}')\"", "/dev/null"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=True)
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.wait_for(b"vigilando", 10)
+
+    def _pump(self):
+        while True:
+            chunk = self.proc.stdout.read1(4096)
+            if not chunk:
+                return
+            with self.lock:
+                self.buf += chunk
+                prompts = self.buf.count("¿Ejecutar?".encode())
+                while self.answered < prompts:
+                    self.proc.stdin.write(b"s\n")
+                    self.proc.stdin.flush()
+                    self.answered += 1
+
+    def wait_for(self, needle: bytes, timeout: float, count: int = 1):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self.lock:
+                if self.buf.count(needle) >= count:
+                    return
+            time.sleep(0.1)
+        raise AssertionError(f"watch: no apareció {needle!r} x{count}; salida:\n"
+                             + self.buf.decode("utf-8", "replace")[-2000:])
+
+    def stop(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+
+
+def wait_runs(srv, slug, n, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        runs = http(srv, "GET", f"/api/pastes/{slug}/runs").json()["runs"]
+        if len(runs) >= n:
+            return runs
+        time.sleep(0.2)
+    raise AssertionError(f"{slug}: se esperaban {n} runs")
+
+
+# ── pruebas ───────────────────────────────────────────────────────────────────
+
+def t1_migracion(srv, tmp):
+    """(usa su propio servidor) migración de un pastes.json antiguo."""
+    data = os.path.join(tmp, "old", "pastes.json")
+    os.makedirs(os.path.dirname(data))
+    old = {"pastes": {"slug__viejo": {
+        "title": "viejo", "lang": "bash", "content": "echo actual ñ",
+        "created": "2025-01-01T00:00:00+00:00", "updated": "2025-01-02T00:00:00+00:00",
+        "history": [{"saved_at": "2025-01-01T00:00:00+00:00", "content": "echo antiguo"}]}}}
+    with open(data, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+    s = Server(data)
+    try:
+        ok(os.path.exists(data + ".bak-pre-migracion"), "falta el .bak-pre-migracion")
+        with open(data, encoding="utf-8") as f:
+            db = json.load(f)
+        ok("viejo" in db["pastes"] and "slug__viejo" not in db["pastes"], f"claves: {list(db['pastes'])}")
+        p = db["pastes"]["viejo"]
+        eq((p["rev"], p["shell"], p["id"]), (2, "auto", "viejo"), "campos migrados")
+        eq(http(s, "GET", "/p/viejo").text, "echo actual ñ", "contenido")
+        eq(http(s, "GET", "/p/viejo?rev=1").text, "echo antiguo", "historial")
+        eq("runs" in db, True, "runs")
+    finally:
+        s.stop()
+
+
+def _cookie(r: Resp, name: str) -> str:
+    for c in r.headers.get_all("Set-Cookie") or []:
+        if c.startswith(name + "="):
+            return c.split(";", 1)[0]
+    raise AssertionError(f"sin cookie {name}")
+
+
+def t2_auth(srv, tmp):
+    """Dos maneras de autenticarse: token (todo) o solicitud aprobada (solo lectura).
+    Los runners y el envío de salidas son públicos."""
+    create(srv, "pub", "echo publico")
+    # sin nada: solo lo público
+    for path in ("/p", "/p/pub", "/api/pastes", "/api/pastes/pub", "/api/pastes/pub/runs",
+                 "/api/pastes/pub/oneliners", "/o/pub", "/o/pub/list", "/api/access"):
+        eq(http(srv, "GET", path, auth=False).status, 401, f"sin auth {path}")
+    for path in ("/", "/ver", "/r/pub.sh", "/w/pub.sh", "/api/config", "/api/access/me"):
+        eq(http(srv, "GET", path, auth=False).status, 200, f"público {path}")
+    eq(http(srv, "GET", "/api/config", auth=False).json()["role"], "none", "role sin auth")
+    eq(http(srv, "GET", "/api/config").json()["role"], "write", "role con token")
+    eq(http(srv, "GET", "/api/access/me", auth=False).json()["status"], "none", "me sin cookie")
+    r = http(srv, "GET", "/api/pastes", auth=False)
+    ok("error" in r.json(), "error JSON en /api/")
+    ok(http(srv, "GET", "/p", auth=False).headers["Content-Type"].startswith("text/plain"),
+       "error en texto plano fuera de /api/")
+    eq(http(srv, "GET", "/p", headers={"X-Token": "malo1234"}).status, 401, "token malo")
+    writes = [("POST", "/p/pub", "x"), ("PUT", "/p/pub", "x"), ("DELETE", "/p/pub", None),
+              ("POST", "/api/pastes", {"slug": "nuevo"}), ("PUT", "/api/pastes/pub", {"title": "t"}),
+              ("DELETE", "/api/pastes/pub", None), ("DELETE", "/api/pastes/pub/history", None),
+              ("DELETE", "/api/pastes/pub/runs", None), ("DELETE", "/o/pub", None),
+              ("POST", "/api/access/1/approve", None), ("DELETE", "/api/access/1", None)]
+    for method, path, body in writes:
+        eq(http(srv, method, path, body, auth=False).status, 401, f"sin token {method} {path}")
+    # los runners envían la salida sin token
+    eq(http(srv, "POST", "/o/pub?rev=1", "salida sin token", auth=False).status, 200, "POST /o público")
+    eq(http(srv, "GET", "/o/pub").text, "salida sin token", "GET /o con token")
+
+    # ── solicitud de acceso → aprobada → solo lectura ──
+    eq(http(srv, "POST", "/api/access", json.dumps({"name": "x"}), auth=False,
+            headers={"Content-Type": "text/plain"}).status, 400, "solicitud sin JSON (anti-CSRF)")
+    r = http(srv, "POST", "/api/access", {"name": "portátil de Ana"}, auth=False)
+    eq(r.status, 201, "solicitar acceso")
+    req = r.json()
+    eq(req["status"], "pending", "pendiente")
+    ok(len(req["code"]) == 4, "código de 4 caracteres")
+    sc = r.headers["Set-Cookie"]
+    ok("HttpOnly" in sc and "SameSite=Strict" in sc, f"cookie relay_view: {sc}")
+    viewer = {"Cookie": _cookie(r, "relay_view")}
+    eq(http(srv, "GET", "/api/access/me", headers=viewer).json(), req, "me pendiente")
+    eq(http(srv, "GET", "/p", headers=viewer).status, 401, "pendiente aún no ve")
+    eq(http(srv, "POST", "/api/access", {"name": "otra vez"}, headers=viewer).json()["id"], req["id"],
+       "repetir la solicitud no crea otra")
+    lst = http(srv, "GET", "/api/access").json()
+    mine = [a for a in lst["requests"] if a["id"] == req["id"]][0]
+    eq((mine["code"], mine["name"], mine["status"]), (req["code"], "portátil de Ana", "pending"), "lista del dueño")
+    ok("hash" not in mine, "la lista no expone el hash")
+    ok(f"solicitud de acceso #{req['id']}" in srv.output(), "aviso en la consola del servidor")
+    # long-poll del solicitante y del dueño + aprobar con `relay access ok`
+    got = {}
+    ts = [threading.Thread(target=lambda: got.__setitem__("me", http(srv, "GET", "/api/access/me?wait=10", headers=viewer))),
+          threading.Thread(target=lambda: got.__setitem__("own", http(srv, "GET", f"/api/access?v={lst['v']}&wait=10")))]
+    for t in ts:
+        t.start()
+    time.sleep(0.5)
+    ok(all(t.is_alive() for t in ts), "los long-poll de acceso no esperaron")
+    env = dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN)
+    relay = os.path.join(ROOT, "bin", "relay")
+    p = subprocess.run([relay, "access"], capture_output=True, env=env, timeout=10)
+    ok(p.returncode == 0 and req["code"].encode() in p.stdout, f"relay access: {p.stdout!r}")
+    p = subprocess.run([relay, "access", "ok", str(req["id"])], capture_output=True, env=env, timeout=10)
+    eq(p.returncode, 0, "relay access ok")
+    for t in ts:
+        t.join(15)
+    eq(got["me"].json()["status"], "approved", "long-poll del solicitante")
+    ok(got["own"].json()["v"] != lst["v"], "long-poll del dueño")
+    # con acceso aprobado: lee todo, no escribe nada
+    eq(http(srv, "GET", "/api/config", headers=viewer).json()["role"], "read", "role read")
+    for path in ("/p", "/p/pub", "/api/pastes", "/api/pastes/pub/runs", "/o/pub", "/api/pastes/pub/oneliners"):
+        eq(http(srv, "GET", path, headers=viewer).status, 200, f"lector {path}")
+    for method, path, body in writes:
+        eq(http(srv, method, path, body, headers=viewer).status, 403, f"lector no escribe {method} {path}")
+    eq(http(srv, "GET", "/api/access", headers=viewer).status, 403, "lector no ve las solicitudes")
+    eq(http(srv, "GET", "/p", headers={"Cookie": "relay_view=inventada"}).status, 401, "cookie inventada")
+    # revocar
+    eq(http(srv, "DELETE", f"/api/access/{req['id']}").status, 200, "revocar")
+    eq(http(srv, "GET", "/p", headers=viewer).status, 401, "revocado ya no ve")
+    eq(http(srv, "GET", "/api/access/me", headers=viewer).json()["status"], "none", "me revocado")
+    # rechazar
+    r = http(srv, "POST", "/api/access", {}, auth=False)
+    v2, id2 = {"Cookie": _cookie(r, "relay_view")}, r.json()["id"]
+    p = subprocess.run([relay, "access", "no", str(id2)], capture_output=True, env=env, timeout=10)
+    eq(p.returncode, 0, "relay access no")
+    eq(http(srv, "GET", "/api/access/me", headers=v2).json()["status"], "denied", "rechazada")
+    eq(http(srv, "GET", "/p", headers=v2).status, 401, "rechazada no ve")
+    # tope de pendientes
+    for _ in range(25):
+        http(srv, "POST", "/api/access", {}, auth=False)
+    pend = [a for a in http(srv, "GET", "/api/access").json()["requests"] if a["status"] == "pending"]
+    ok(len(pend) <= 20, f"{len(pend)} pendientes (máx. 20)")
+
+    # ── token: cookie de la web ──
+    r = http(srv, "GET", "/", auth=False)
+    ok(r.headers["Content-Type"].startswith("text/html") and b"<html" in r.body, "index.html")
+    eq(r.headers["Cache-Control"], "no-cache", "cache de la página")
+    r = http(srv, "GET", f"/?k={TOKEN}", auth=False)
+    eq((r.status, r.headers["Location"]), (302, "/"), "/?k= redirige")
+    cookie = r.headers["Set-Cookie"]
+    for part in (f"relay_token={TOKEN}", "HttpOnly", "SameSite=Strict", "Max-Age=31536000"):
+        ok(part in cookie, f"cookie sin {part}: {cookie}")
+    r = http(srv, "GET", "/?k=incorrecto", auth=False)
+    eq((r.status, r.headers.get("Set-Cookie")), (302, None), "token malo no da cookie")
+    eq(http(srv, "POST", "/p/pub", "por cookie", headers={"Cookie": f"relay_token={TOKEN}"}).status,
+       200, "escribir con cookie")
+    eq(http(srv, "POST", f"/p/pub?k={TOKEN}", "por ?k", auth=False).status, 200, "escribir con ?k=")
+    # comportamientos de Flask que se conservan
+    eq(http(srv, "GET", "/no-existe", auth=False).status, 404, "404 sin auth")
+    r = http(srv, "GET", "/api/nada")
+    eq((r.status, r.json().get("error")), (404, "no encontrado"), "404 JSON")
+    r = http(srv, "PATCH", "/p/x")
+    eq(r.status, 405, "405")
+    ok("POST" in r.headers.get("Allow", ""), "cabecera Allow")
+    r = http(srv, "HEAD", "/p")
+    eq((r.status, r.body), (200, b""), "HEAD sin cuerpo")
+    ok(int(r.headers["Content-Length"]) > 0, "HEAD con Content-Length")
+
+
+def t3_espacio_unico(srv, tmp):
+    create(srv, "notas", "inicial")
+    r = http(srv, "POST", "/p/notas", "escrito por curl ✓")
+    eq(r.status, 200, "POST /p/notas")
+    eq(r.headers["X-Rev"], "2", "X-Rev")
+    eq(r.headers["Cache-Control"], "no-store", "no-store")
+    r = http(srv, "GET", "/p/notas")
+    eq(r.text, "escrito por curl ✓", "lectura")
+    ok(r.headers["Content-Type"] == "text/plain; charset=utf-8", r.headers["Content-Type"])
+    eq(http(srv, "GET", "/api/pastes/notas").json()["content"], "escrito por curl ✓", "API")
+    ok("notas" in http(srv, "GET", "/p").text, "/p lista")
+
+
+def t4_id_inmutable(srv, tmp):
+    create(srv, "inm", "x")
+    create(srv, "ocupado", "y")
+    r = http(srv, "PUT", "/api/pastes/inm", {"title": "Otro título"})
+    d = r.json()
+    eq((r.status, d["id"], d["rev"], d["title"]), (200, "inm", 1, "Otro título"), "PUT title")
+    r = http(srv, "PUT", "/api/pastes/inm", {"slug": "inm2"})
+    eq((r.status, r.json()["id"]), (200, "inm2"), "renombrar")
+    eq(http(srv, "GET", "/api/pastes/inm").status, 404, "el viejo ya no existe")
+    eq(http(srv, "PUT", "/api/pastes/inm2", {"slug": "ocupado"}).status, 409, "slug ocupado")
+    eq(http(srv, "POST", "/api/pastes", {"slug": "ocupado"}).status, 409, "crear ocupado")
+
+
+def t5_validacion(srv, tmp):
+    create(srv, "val", "a")
+    eq(http(srv, "PUT", "/api/pastes/val", {"content": 5}).status, 400, "content numérico")
+    r = http(srv, "PUT", "/api/pastes/val", json.dumps({"content": "b"}),
+             headers={"Content-Type": "text/plain"})
+    eq(r.status, 400, "JSON con text/plain")
+    eq(http(srv, "PUT", "/api/pastes/val", b"{no json",
+            headers={"Content-Type": "application/json"}).status, 400, "JSON roto")
+    eq(http(srv, "PUT", "/api/pastes/val", {"content": "x" * (513 * 1024)}).status, 413, "> 512 KB")
+    eq(http(srv, "POST", "/p/val", "x" * (513 * 1024)).status, 413, "> 512 KB por /p")
+    eq(http(srv, "POST", "/p/val", "").status, 400, "body vacío")
+    eq(http(srv, "GET", "/p/mal%20slug").status, 400, "slug inválido")
+    big = os.path.join(tmp, "big.bin")
+    with open(big, "wb") as f:
+        f.truncate(17 * 1024 * 1024)
+    eq(http(srv, "POST", "/o/val", open(big, "rb").read()).status, 413, "> 16 MB (urllib)")
+    out = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-H",
+                          f"X-Token: {TOKEN}", "--data-binary", f"@{big}", f"{srv.base}/o/val"],
+                         capture_output=True, text=True, timeout=30)
+    eq(out.stdout, "413", "> 16 MB (curl, Expect: 100-continue)")
+    out = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-H",
+                          f"X-Token: {TOKEN}", "-H", "Transfer-Encoding: chunked",
+                          "--data-binary", "hola", f"{srv.base}/p/val"],
+                         capture_output=True, text=True, timeout=30)
+    eq(out.stdout, "411", "chunked → 411")
+    eq(http(srv, "GET", "/p/val").text, "a", "nada cambió")
+    eq(http(srv, "GET", "/api/config").status, 200, "el servidor sigue vivo")
+
+
+def t6_historial(srv, tmp):
+    create(srv, "hist", "v1")
+    http(srv, "POST", "/p/hist", "v2")
+    http(srv, "POST", "/p/hist", "v3")
+    eq(http(srv, "GET", "/p/hist?rev=1").text, "v1", "rev 1")
+    eq(http(srv, "GET", "/p/hist?rev=2").text, "v2", "rev 2")
+    r = http(srv, "DELETE", "/api/pastes/hist/history")
+    eq((r.status, r.json()["history_count"], r.json()["content"]), (200, 0, "v3"), "purga")
+    eq(http(srv, "GET", "/p/hist?rev=1").status, 404, "rev purgada")
+
+
+def t7_concurrencia(srv, tmp):
+    errs = []
+
+    def post(i):
+        r = http(srv, "POST", f"/p/race{i}", f"echo {i}")
+        if r.status != 200:
+            errs.append((i, r.status))
+
+    ts = [threading.Thread(target=post, args=(i,)) for i in range(40)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    eq(errs, [], "errores")
+    with open(srv.data, encoding="utf-8") as f:
+        db = json.load(f)
+    eq(sum(1 for k in db["pastes"] if k.startswith("race")), 40, "guardados en disco")
+    for i in (0, 17, 39):
+        eq(http(srv, "GET", f"/p/race{i}").text, f"echo {i}", f"race{i}")
+
+
+def t8_runners(srv, tmp):
+    create(srv, "run", "echo hola ñ\necho adiós")
+    for ext, shell in (("sh", "bash"), ("ps1", "powershell"), ("cmd", "cmd")):
+        r = http(srv, "GET", f"/r/run.{ext}")
+        eq((r.status, r.headers["X-Rev"], r.headers["X-Shell"]), (200, "1", shell), ext)
+        ok("/o/run?rev=1" in r.text, f"{ext}: URL de salida")
+        ok(TOKEN not in r.text, f"{ext}: el runner no debe llevar el token")
+        ok(f"{HOST}:{srv.port}" in r.text, f"{ext}: base URL")
+    ps = http(srv, "GET", "/r/run.ps1").body
+    ok(all(b < 128 for b in ps), ".ps1 no es ASCII puro")
+    cmd = http(srv, "GET", "/r/run.cmd").body
+    ok(b"\r\n" in cmd and cmd.count(b"\n") == cmd.count(b"\r\n"), ".cmd sin CRLF")
+    r = http(srv, "GET", "/r/run", headers={"User-Agent": "Mozilla/5.0 (Windows) WindowsPowerShell/5.1"})
+    eq(r.headers["X-Shell"], "powershell", "detección por User-Agent")
+    eq(http(srv, "GET", "/r/run", headers={"User-Agent": "curl/8"}).headers["X-Shell"], "bash", "UA curl")
+    t0 = time.time()
+    r = http(srv, "GET", "/r/run.sh?after=1&wait=1")
+    eq((r.status, r.body, r.headers["X-Rev"]), (204, b"", "1"), "long-poll sin novedades")
+    ok(time.time() - t0 >= 0.9, "wait=1 no esperó")
+    eq(http(srv, "GET", "/r/run.sh?after=0").status, 200, "after < rev")
+    eq(http(srv, "GET", "/r/run.exe").status, 404, "extensión desconocida")
+    eq(http(srv, "GET", "/r/run.sh?rev=9").status, 404, "rev inexistente")
+    create(srv, "vacio", "")
+    eq(http(srv, "GET", "/r/vacio.sh").status, 409, "canal vacío")
+    eq(http(srv, "GET", "/w/run.cmd").status, 400, "watch cmd")
+    for ext in ("sh", "ps1"):
+        r = http(srv, "GET", f"/w/run.{ext}")
+        ok(r.status == 200 and f"/r/run.{ext}?i=1" in r.text and TOKEN not in r.text, f"watch {ext}")
+        r = http(srv, "GET", f"/w/run.{ext}?direct=1")
+        ok(r.status == 200 and f"/r/run.{ext}?i=0" in r.text and "directo" in r.text, f"watch directo {ext}")
+    r = http(srv, "GET", "/r/run.sh?i=0")
+    ok("Ejecutar?" not in r.text, "runner con i=0 no pregunta")
+    # oneliners
+    o = http(srv, "GET", "/api/pastes/run/oneliners").json()
+    ok(o["bash"]["direct"].startswith("bash -c") and o["cmd"]["watch"] is None, "oneliners")
+    ok(TOKEN not in json.dumps(o), "los oneliners no deben llevar el token")
+    eq(o["bash"]["direct"], f"bash -c \"$(curl -fsS '{srv.base}/r/run.sh')\"", "oneliner bash")
+    eq(o["bash"]["watch_direct"], f"bash -c \"$(curl -fsS '{srv.base}/w/run.sh?direct=1')\"",
+       "oneliner watch directo")
+    ok(o["powershell"]["watch_direct"].endswith("/w/run.ps1?direct=1' | iex") and
+       o["cmd"]["watch_direct"] is None, "watch directo ps/cmd")
+    # oneliners antiguos (con ?k=TOKEN) siguen funcionando
+    eq(http(srv, "GET", f"/r/run.sh?k={TOKEN}", auth=False).status, 200, "oneliner antiguo")
+
+
+def t9_longpoll(srv, tmp):
+    create(srv, "lp", "echo long-poll")
+    got = {}
+
+    def waiter():
+        got["o"] = http(srv, "GET", "/o/lp?wait=10", timeout=20)
+
+    def api_waiter():
+        got["api"] = http(srv, "GET", "/api/pastes/lp/runs?after=0&wait=10", timeout=20)
+
+    ts = [threading.Thread(target=waiter), threading.Thread(target=api_waiter)]
+    for t in ts:
+        t.start()
+    time.sleep(0.5)
+    ok(all(t.is_alive() for t in ts), "los long-poll no esperaron")
+    bash_run(srv, "lp")
+    for t in ts:
+        t.join(15)
+    r = got["o"]
+    eq((r.status, r.text, r.headers["X-Run"], r.headers["X-Exit"]),
+       (200, "long-poll\n", "1", "0"), "/o long-poll")
+    d = got["api"].json()
+    eq((len(d["runs"]), d["runs"][0]["output"], d["rev"]), (1, "long-poll\n", 1), "API long-poll")
+    eq(http(srv, "GET", "/o/lp?wait=1").status, 204, "/o sin novedades")
+    eq(http(srv, "GET", "/api/pastes/lp/runs?after=1&wait=1").json()["runs"], [], "API sin novedades")
+
+
+def t10_e2e_bash(srv, tmp):
+    create(srv, "e2e", "echo 'hola ñandú'\necho a-stderr >&2\nexit 3")
+    p = bash_run(srv, "e2e")
+    eq(p.returncode, 3, "exit local")
+    ok("hola ñandú" in p.stdout.decode(), "salida local")
+    r = http(srv, "GET", "/o/e2e")
+    eq((r.headers["X-Exit"], r.headers["X-Rev"]), ("3", "1"), "cabeceras /o")
+    ok("hola ñandú\n" in r.text and "a-stderr" in r.text, f"salida remota: {r.text!r}")
+    run = http(srv, "GET", "/api/pastes/e2e/runs").json()["runs"][0]
+    eq(run["exit"], 3, "run: exit")
+    ok(run["ip"].startswith("127.") and run["host"] and run["duration"] is not None, f"run: {run}")
+    lst = http(srv, "GET", "/o/e2e/list").text.splitlines()
+    ok(len(lst) == 3 and lst[2].split()[:3] == ["1", "3", "1"], f"/o/e2e/list: {lst}")
+    eq(http(srv, "DELETE", "/o/e2e").status, 200, "borrar salidas")
+    eq(http(srv, "GET", "/o/e2e").status, 404, "sin salidas")
+
+
+def t11_t12_watch_y_relay_run(srv, tmp):
+    """11: watch con dos revisiones · 12: `relay run` (mismo comando dos veces, timeout)."""
+    create(srv, "w", "echo rev-uno")
+    w = Watcher(srv, "w")
+    try:
+        wait_runs(srv, "w", 1)
+        http(srv, "POST", "/p/w", "echo rev-dos")
+        runs = wait_runs(srv, "w", 2)
+        eq([r["output"] for r in reversed(runs)], ["rev-uno\n", "rev-dos\n"], "watch: dos runs")
+        eq([r["rev"] for r in reversed(runs)], [1, 2], "watch: revisiones")
+        # 12: relay run, el mismo comando dos veces → ambas se ejecutan
+        relay = os.path.join(ROOT, "bin", "relay")
+        env = dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN)
+        for n in (3, 4):
+            p = subprocess.run([relay, "run", "w", "--timeout", "30"], input=b"echo mismo\nexit 5\n",
+                               capture_output=True, env=env, timeout=40)
+            eq(p.returncode, 5, f"relay run #{n}: exit (stderr: {p.stderr.decode()[-300:]})")
+            eq(p.stdout, b"mismo\n", f"relay run #{n}: salida")
+        eq(len(wait_runs(srv, "w", 4)), 4, "relay run: 4 runs")
+    finally:
+        w.stop()
+    # watch directo: ejecuta cada revisión sin preguntar
+    create(srv, "wd", "echo directo-uno")
+    w = Watcher(srv, "wd", direct=True)
+    try:
+        wait_runs(srv, "wd", 1)
+        http(srv, "POST", "/p/wd", "echo directo-dos")
+        runs = wait_runs(srv, "wd", 2)
+        eq([r["output"] for r in reversed(runs)], ["directo-uno\n", "directo-dos\n"], "watch directo: runs")
+        p = subprocess.run([relay, "run", "wd", "--timeout", "30"], input=b"exit 7\n",
+                           capture_output=True, env=env, timeout=40)
+        eq(p.returncode, 7, "relay run con watch directo")
+        ok(w.answered == 0 and "¿Ejecutar?".encode() not in w.buf, "watch directo no debe preguntar")
+    finally:
+        w.stop()
+    p = subprocess.run([relay, "run", "w", "--timeout", "2"], input=b"echo nadie\n",
+                       capture_output=True, env=env, timeout=30)
+    eq(p.returncode, 124, "sin watch → 124")
+    # otros subcomandos
+    p = subprocess.run([relay, "ls"], capture_output=True, env=env, timeout=10)
+    ok(p.returncode == 0 and b"  w " in p.stdout, "relay ls")
+    p = subprocess.run([relay, "oneliner", "w", "powershell", "watch"], capture_output=True, env=env)
+    ok(p.returncode == 0 and b"irm '" in p.stdout, "relay oneliner")
+
+
+def t13_powershell(srv, tmp):
+    pw = os.environ.get("RELAY_SMOKE_PWSH") or (shutil.which("pwsh") and "pwsh")
+    if not pw:
+        raise Skip("sin pwsh (usa RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh')")
+    create(srv, "ps", "Write-Output 'hola ñ'\nGet-Item /nonexistent\nWrite-Output 'sigue'")
+    create(srv, "ps2", "Write-Output 'externo'\nbash -c 'exit 4'")
+    create(srv, "ps3", "Write-Output 'antes del error'\nGet-Item -NoExiste x\nWrite-Output 'nunca'")
+
+    def run(slug):
+        cmd = f"{pw} -NoProfile -NonInteractive -c \"irm '{runner_cmd(srv, slug, 'ps1')}' | iex\""
+        return subprocess.run(["bash", "-c", cmd], capture_output=True, timeout=600,
+                              stdin=subprocess.DEVNULL)
+
+    run("ps")
+    r = http(srv, "GET", "/o/ps")
+    eq(r.status, 200, "ps: hay salida")
+    eq(r.headers["X-Exit"], "1", "ps: error no terminante → exit 1")
+    ok("hola ñ" in r.text and "sigue" in r.text and "nonexistent" in r.text, f"ps: salida {r.text!r}")
+    run("ps2")
+    r = http(srv, "GET", "/o/ps2")
+    eq(r.headers["X-Exit"], "4", "ps2: $LASTEXITCODE")
+    ok("externo" in r.text, "ps2: salida")
+    run("ps3")   # error terminante: no se debe perder la salida anterior
+    r = http(srv, "GET", "/o/ps3")
+    eq(r.headers["X-Exit"], "1", "ps3: exit")
+    ok("antes del error" in r.text and "NoExiste" in r.text and "nunca" not in r.text, f"ps3: salida {r.text!r}")
+
+
+class Chrome:
+    """Chromium headless controlado por el protocolo DevTools (--remote-debugging-pipe:
+    lee órdenes JSON terminadas en NUL por el fd 3 y responde por el fd 4)."""
+
+    def __init__(self, exe, profile):
+        import fcntl
+
+        def high(fd):                       # fd >= 10: que no choque con 3 y 4 en el hijo
+            new = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
+            os.close(fd)
+            return new
+
+        cmd_r, self.cmd_w = map(high, os.pipe())
+        self.res_r, res_w = map(high, os.pipe())
+        self.proc = subprocess.Popen(       # bash coloca los extremos en los fd 3 y 4
+            ["bash", "-c", f'exec 3<&{cmd_r} 4>&{res_w} {cmd_r}<&- {res_w}>&-; exec "$@"', "chrome",
+             exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-pipe",
+             f"--user-data-dir={profile}", "--window-size=1280,900", "about:blank"],
+            pass_fds=(cmd_r, res_w), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        os.close(cmd_r)
+        os.close(res_w)
+        self.buf, self.seq, self.events = b"", 0, []
+        targets = self.send("Target.getTargets")["targetInfos"]
+        page = next(t for t in targets if t["type"] == "page")
+        self.session = self.send("Target.attachToTarget", targetId=page["targetId"],
+                                 flatten=True)["sessionId"]
+        self.send("Runtime.enable", session=True)
+        self.send("Page.enable", session=True)
+
+    def send(self, method, session=False, **params):
+        self.seq += 1
+        msg = {"id": self.seq, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = self.session
+        os.write(self.cmd_w, json.dumps(msg).encode() + b"\0")
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            while b"\0" in self.buf:
+                raw, self.buf = self.buf.split(b"\0", 1)
+                m = json.loads(raw)
+                if m.get("id") == self.seq:
+                    if "error" in m:
+                        raise RuntimeError(f"{method}: {m['error']}")
+                    return m.get("result", {})
+                self.events.append(m)
+            chunk = os.read(self.res_r, 1 << 16)
+            if not chunk:
+                raise RuntimeError("Chromium cerró el pipe")
+            self.buf += chunk
+        raise RuntimeError(f"{method}: sin respuesta")
+
+    def eval(self, expr):
+        r = self.send("Runtime.evaluate", session=True, expression=expr, returnByValue=True)
+        return r.get("result", {}).get("value")
+
+    def open(self, url, ready: str, timeout=15) -> str:
+        """Navega y espera a que la expresión JS `ready` sea verdadera; devuelve el HTML."""
+        self.events.clear()
+        self.send("Page.navigate", session=True, url=url)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.eval(f"!!({ready})"):
+                time.sleep(0.3)             # que terminen los renders en cola
+                return self.eval("document.documentElement.outerHTML")
+            time.sleep(0.2)
+        raise AssertionError(f"{url}: la página no llegó a {ready!r}")
+
+    def errors(self):
+        out = []
+        for e in self.events:
+            if e.get("method") == "Runtime.exceptionThrown":
+                out.append(e["params"]["exceptionDetails"].get("exception", {}).get("description")
+                           or e["params"]["exceptionDetails"].get("text"))
+            elif e.get("method") == "Runtime.consoleAPICalled" and e["params"]["type"] == "error":
+                out.append(" ".join(str(a.get("value", a.get("description"))) for a in e["params"]["args"]))
+        return out
+
+    def screenshot(self, path):
+        import base64
+        data = self.send("Page.captureScreenshot", session=True, format="png")["data"]
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(data))
+
+    def close(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+        os.close(self.cmd_w)
+        os.close(self.res_r)
+
+
+def t14_web(srv, tmp):
+    exe = shutil.which("chromium") or shutil.which("google-chrome")
+    if not exe:
+        raise Skip("sin chromium")
+    # canal más reciente con una salida, para que la web lo abra con el panel Ejecutar
+    create(srv, "web", "echo desde-la-web")
+    bash_run(srv, "web")
+    code = http(srv, "POST", "/api/access", {"name": "visita-web"}, auth=False).json()["code"]
+    loaded = "document.querySelector('.run-item') && document.querySelector('#access .access-item')"
+    owner = Chrome(exe, tempfile.mkdtemp(dir=tmp))
+    try:
+        # dueño (token → cookie): web editable + panel de accesos
+        dom = owner.open(f"{srv.base}/?k={TOKEN}", loaded)
+        eq(owner.errors(), [], "errores de consola (dueño)")
+        eq(owner.eval("document.getElementById('code').value"), "echo desde-la-web", "contenido en el editor")
+        for needle in ("Salidas (1)", "Copiar oneliner", "/r/web.sh?i=1'", "Limpiar salidas",
+                       "Accesos de solo lectura", code, "visita-web", "Aceptar"):
+            ok(needle in dom, f"la página no muestra {needle!r}")
+        ok('class="ro-badge"' not in dom and owner.eval("!document.body.classList.contains('ro')"),
+           "con token no debe estar en solo lectura")
+        owner.screenshot(os.path.join(tmp, "web.png"))
+        ok(os.path.getsize(os.path.join(tmp, "web.png")) > 10000, "captura vacía")
+        # /ver con la cookie del dueño: solo lectura
+        dom = owner.open(f"{srv.base}/ver", "document.querySelector('.run-item') && document.querySelector('.ro-badge')")
+        eq(owner.errors(), [], "errores de consola (/ver)")
+        ok(owner.eval("document.body.classList.contains('ro') && document.getElementById('code').readOnly"
+                      " && getComputedStyle(document.getElementById('btn-save')).display === 'none'"),
+           "/ver: no está en solo lectura")
+        ok("Accesos de solo lectura" not in dom.split("<body", 1)[1] or
+           owner.eval("document.getElementById('access').hidden"), "/ver no muestra el panel de accesos")
+    finally:
+        owner.close()
+    # visitante: pantalla de acceso → solicita → el dueño aprueba → solo lectura
+    guest = Chrome(exe, tempfile.mkdtemp(dir=tmp))
+    try:
+        dom = guest.open(f"{srv.base}/", "document.querySelector('.login-card')")
+        ok("Solicitar acceso de solo lectura" in dom and 'type="password"' in dom, "pantalla de acceso")
+        ok(not guest.eval("document.querySelector('.run-item')"), "sin acceso no se ve nada")
+        guest.eval("document.querySelector('.login-card input[maxlength]').value = 'invitado-web';"
+                   "document.querySelectorAll('.login-card form')[1].requestSubmit()")
+        deadline = time.time() + 10
+        while not guest.eval("!!document.querySelector('.access-code')") and time.time() < deadline:
+            time.sleep(0.2)
+        gcode = guest.eval("document.querySelector('.access-code').textContent")
+        req = [a for a in http(srv, "GET", "/api/access").json()["requests"] if a["name"] == "invitado-web"][0]
+        eq(req["code"], gcode, "el código coincide en ambos lados")
+        http(srv, "POST", f"/api/access/{req['id']}/approve")
+        deadline = time.time() + 15        # la página recarga sola al aprobarse
+        while not guest.eval("!!document.querySelector('.ro-badge') && !!document.querySelector('.run-item')") \
+                and time.time() < deadline:
+            time.sleep(0.3)
+        ok(guest.eval("document.body.classList.contains('ro') && document.getElementById('code').readOnly"),
+           "aprobado: web en solo lectura")
+        eq(guest.eval("document.getElementById('code').value"), "echo desde-la-web", "el invitado ve el contenido")
+        eq(guest.errors(), [], "errores de consola (invitado)")
+    finally:
+        guest.close()
+
+
+def t15_install(srv, tmp):
+    home = os.path.join(tmp, "home")
+    repo = os.path.join(home, "WS", "bin", "relay")
+    os.makedirs(home)
+    files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           cwd=ROOT, capture_output=True, check=True).stdout.decode().split("\0")
+    for f in filter(None, files):
+        if not os.path.exists(os.path.join(ROOT, f)):
+            continue
+        os.makedirs(os.path.dirname(os.path.join(repo, f)), exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, f), os.path.join(repo, f))
+    env = dict(os.environ, HOME=home)
+    p = subprocess.run([os.path.join(repo, "install.sh")], env=env, capture_output=True, timeout=60)
+    eq(p.returncode, 0, "install.sh: " + p.stderr.decode())
+    ok(not os.path.exists(os.path.join(repo, "env")), "install.sh creó env/")
+    ok(not os.path.exists(os.path.join(repo, "requirements.txt")), "requirements.txt existe")
+    eq(os.readlink(os.path.join(home, ".claude", "skills", "relay-remote")),
+       os.path.join(repo, "skills", "relay-remote"), "enlace de la skill")
+    relay = os.path.join(home, ".local", "bin", "relay")
+    eq(os.readlink(relay), os.path.join(repo, "bin", "relay"), "enlace de relay")
+    s = Server(os.path.join(tmp, "install-data.json"), cmd=[relay, "serve"])
+    try:
+        eq(http(s, "GET", "/api/config").status, 200, "relay serve responde")
+        ok(s.proc.poll() is None, "relay serve sigue vivo")
+    finally:
+        s.stop()
+
+
+# ── ejecución ─────────────────────────────────────────────────────────────────
+
+class Skip(Exception):
+    pass
+
+
+TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
+         ("3", "espacio de nombres único", t3_espacio_unico), ("4", "id inmutable", t4_id_inmutable),
+         ("5", "validación", t5_validacion), ("6", "historial", t6_historial),
+         ("7", "concurrencia", t7_concurrencia), ("8", "runners", t8_runners),
+         ("9", "long-poll", t9_longpoll), ("10", "extremo a extremo (bash)", t10_e2e_bash),
+         ("11-12", "watch + relay run", t11_t12_watch_y_relay_run),
+         ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
+         ("15", "install.sh", t15_install)]
+
+
+def main() -> int:
+    wanted = set(sys.argv[1:])
+    sel = [t for t in TESTS if not wanted or wanted & set(t[0].split("-")) or t[0] in wanted]
+    tmp = tempfile.mkdtemp(prefix="relay-smoke-")
+    data = os.path.join(tmp, "pastes.json")
+    srv = Server(data)
+    srv.data = data
+    failed = skipped = 0
+    try:
+        for num, name, fn in sel:
+            t0 = time.time()
+            try:
+                fn(srv, tmp)
+                print(f"  ✓ {num:>5}  {name}  ({time.time() - t0:.1f}s)")
+            except Skip as e:
+                skipped += 1
+                print(f"  - {num:>5}  {name}: omitida ({e})")
+            except Exception as e:
+                failed += 1
+                print(f"  ✗ {num:>5}  {name}: {e}")
+                if not isinstance(e, AssertionError):
+                    traceback.print_exc()
+            if srv.proc.poll() is not None:
+                print("el servidor se cayó:\n" + srv.output())
+                return 1
+    finally:
+        srv.stop()
+        if failed:
+            print("\n── log del servidor ──\n" + srv.output()[-3000:])
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\n{len(sel) - failed - skipped} ok, {failed} fallidas, {skipped} omitidas")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

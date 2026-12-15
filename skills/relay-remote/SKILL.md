@@ -1,0 +1,109 @@
+---
+name: relay-remote
+description: Ejecutar comandos en otras computadoras de la red local a través de Relay (canales HTTP con oneliners). Úsala cuando el usuario pida ejecutar, probar o diagnosticar algo en "la otra PC", "el portátil", "el servidor de casa", una máquina Windows/Linux de la LAN, o mencione Relay, canales o oneliners. Un humano ejecuta (y confirma) el oneliner en la máquina destino; tú escribes el comando y lees la salida.
+---
+
+# Ejecutar comandos remotos con Relay
+
+Relay es un servidor HTTP en la LAN. Cada **canal** (slug) guarda un comando; en la
+máquina destino alguien pega **una vez** un oneliner que descarga y ejecuta la versión
+actual del canal y devuelve la salida y el código de salida al servidor. Tú nunca tienes
+acceso directo a la máquina: escribes el comando y esperas la salida.
+
+## Herramienta
+
+Usa el comando `relay` (bash + curl). `install.sh` lo enlaza en `~/.local/bin/relay`; si no
+está en el PATH, usa `~/WS/bin/relay/bin/relay`. Si Relay no está instalado, instálalo
+siguiendo la sección «Para agentes de IA» del README (`gh repo clone ZeroCode0c/relay
+~/WS/bin/relay && ~/WS/bin/relay/install.sh`). Configuración por entorno:
+
+- `RELAY_URL` (por defecto `http://localhost:5000`)
+- `RELAY_TOKEN`: si no está definido, `relay` lo lee de `.relay-token` junto a `app.py`
+
+Comprueba primero que el servidor responde: `relay ls`. Si falla la conexión, ofrece
+arrancarlo con `relay serve` (en segundo plano) y hazlo solo si el usuario acepta.
+
+## Flujo
+
+1. **Elige el canal.** Usa un slug por máquina destino, p. ej. `agente-portatil`, `agente-win`.
+   Pregunta al usuario qué máquina y qué shell (bash, powershell o cmd) si no lo sabes.
+2. **Prepara el canal y entrega el oneliner** (solo la primera vez):
+   ```bash
+   echo 'echo listo' | relay put agente-portatil --shell bash
+   relay oneliner agente-portatil bash watch        # o: powershell watch
+   ```
+   Pide al usuario que pegue ese oneliner en la máquina destino. El modo **watch** se queda
+   esperando nuevas versiones y **pide confirmación (s/N) antes de cada comando**; así el
+   humano revisa todo lo que ejecutas. Para cmd no hay watch: usa `relay oneliner SLUG cmd
+   interactive` y el usuario lo relanza (↑ Enter) cada vez, o mejor PowerShell.
+3. **Ejecuta y espera la salida:**
+   ```bash
+   relay run agente-portatil --timeout 300 <<'EOF'
+   uname -a
+   df -h /
+   EOF
+   ```
+   `relay run` escribe el comando como una revisión nueva, espera la salida de **esa**
+   revisión, la imprime y termina con el **exit code remoto**. Una línea final en stderr
+   indica `run #N · rev R · host H · exit X`.
+4. **Interpreta el resultado:**
+   - exit `124` local → nadie ejecutó/confirmó a tiempo. Dile al usuario que confirme en la
+     máquina destino (o que relance el oneliner) y vuelve a esperar con
+     `relay wait SLUG --rev R --timeout 300` (R lo imprime `relay run`). No reenvíes el comando.
+   - exit `3` → error de conexión/servidor.
+   - cualquier otro → el exit del comando remoto.
+
+Otros subcomandos: `relay out SLUG` (última salida), `relay runs SLUG` (historial),
+`relay get SLUG` (comando actual), `relay rm SLUG`.
+
+## Reglas
+
+- **Seguridad primero.** Usa siempre el modo watch o interactive (con confirmación). No
+  propongas los modos `direct` ni `watch_direct` (watch sin confirmación) salvo que el
+  usuario lo pida explícitamente. Antes de comandos
+  destructivos o con efectos (borrar, instalar, reiniciar servicios, cambiar config,
+  `sudo`) explica qué harán y pide permiso al usuario en el chat.
+- **Un paso cada vez.** Lanza comandos pequeños, lee la salida y decide el siguiente; no
+  encadenes scripts largos a ciegas.
+- **No interactivos.** No hay stdin útil ni TTY para el comando: evita editores, pagers y
+  prompts. Usa `git --no-pager`, `| cat`, `-y`/`--yes` solo con permiso, `sudo -n` (si
+  falla, pide al usuario que lo haga él). Pon límites a lo que puede no terminar
+  (`timeout 30 ...`, `ping -c 4`, `Test-Connection -Count 4`).
+- **Procesos que se quedan corriendo (servidores, daemons).** El runner espera a que se
+  cierre la salida del comando: un proceso en segundo plano que herede stdout/stderr lo deja
+  colgado hasta el timeout. Desacóplalo del todo y comprueba aparte que responde:
+  ```bash
+  setsid nohup python3 servidor.py </dev/null >/tmp/servidor.log 2>&1 &
+  sleep 3; tail -20 /tmp/servidor.log; ss -ltnp | grep :8765; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/
+  ```
+  Lo mismo con scripts del proyecto que arrancan servidores o abren el navegador
+  (en WSL, `cmd.exe /c start` puede colgarse): `timeout 90 script </dev/null >log 2>&1`.
+  Para apagar uno, localiza el PID por el puerto (`ss -ltnp | grep :PUERTO`) y muestra qué
+  es antes de hacer `kill`.
+- **Cada `relay run` es una shell nueva.** Nada persiste entre comandos (variables, `cd`,
+  PATH): repite lo necesario al principio de cada uno. Con **nvm** (función de bash, no
+  programa): carga `export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"` en cada comando; no
+  lo envuelvas en `timeout` (falla: «No such file or directory») y no lo pases por un pipe
+  (`nvm use 22 | tail` cambia el PATH de un subproceso, no el tuyo).
+- **Confirmación humana.** En watch/interactive alguien pulsa `s`: si tarda, `relay run`
+  sale con 124 aunque el comando acabe ejecutándose. Usa `--timeout` amplio (300-600 s) en
+  pasos largos o de instalación, y ante un 124 espera con `relay wait`, nunca reenvíes.
+- **Salida acotada.** El servidor guarda los últimos 256 KB. Filtra (`| tail -n 100`,
+  `| Select-Object -First 50`) en lugar de volcar archivos enormes.
+- **No exfiltres secretos.** No leas ni muestres claves, tokens, contraseñas o archivos
+  privados salvo que el usuario lo pida para algo concreto. Todo lo que ejecutas y su
+  salida queda guardado en el servidor.
+- **Accesos: nunca los decidas tú.** `relay access` lista las solicitudes de acceso de
+  solo lectura a la web; aceptar, rechazar o revocar (`relay access ok|no|rm ID`) es
+  decisión del usuario: hazlo solo si te lo pide para una solicitud concreta (y que haya
+  comprobado el código).
+- **Los oneliners no llevan token**: puedes dárselos al usuario tal cual.
+- **Específico de shell:**
+  - bash: el comando corre con `bash -c`; `exit N` está bien.
+  - PowerShell: corre dentro de un scriptblock. **No uses `exit`** (puede cerrar la
+    consola del usuario); usa `throw` o deja que el último comando nativo fije
+    `$LASTEXITCODE`. Errores no terminantes se capturan en la salida y dan exit 1.
+  - cmd: el comando es el cuerpo de un `.cmd`: usa `%%i` en `for`, y `exit /b N`
+    (nunca `exit` a secas). La salida se ve al terminar, no en vivo.
+- Si el usuario cambia el comando desde la web mientras trabajas, `relay run` igualmente
+  espera solo la salida de la revisión que tú escribiste.

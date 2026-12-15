@@ -1,0 +1,1419 @@
+"""
+Relay — canales de comandos + pastebin de comandos para la red local.
+
+Corre con:  python3 app.py       (muestra la URL con el token al arrancar)
+Sin dependencias: solo la librería estándar de Python (>= 3.8).
+
+Variables de entorno (todas opcionales):
+  RELAY_PORT=5000       RELAY_HOST=0.0.0.0
+  RELAY_TOKEN=...       fija el token (por defecto se genera y se guarda
+                             en .relay-token, así los oneliners no caducan)
+  RELAY_NOAUTH=1        desactiva el token (¡cualquiera en la LAN podrá
+                             cambiar los comandos que ejecutas!)
+  RELAY_DATA=ruta.json  archivo de datos (por defecto pastes.json junto a app.py)
+  RELAY_DEBUG=1         registra cada petición en la consola (sin el token)
+
+Acceso, dos maneras de autenticarse:
+  · token (?k=TOKEN, cabecera X-Token o cookie)  → todo (leer y escribir)
+  · solicitud de acceso aprobada por el dueño     → solo lectura (cookie relay_view)
+    Quien abre la web sin token pide acceso; el dueño la acepta en su web, o con
+    `relay access ok ID` (la solicitud también se anuncia en esta consola).
+Los runners (/r, /w) y el envío de salidas (POST /o/<slug>) son públicos: los oneliners
+de las otras PCs no llevan token.
+
+Rutas principales:
+  /                      interfaz web (editable con el token; solo lectura con acceso aprobado)
+  /ver                   interfaz web siempre en solo lectura
+  /api/access            solicitudes de acceso (pedir, consultar, aprobar, revocar)
+  /p/<slug>              leer / escribir / borrar contenido crudo (curl)
+  /r/<slug>[.sh|.ps1|.cmd]  runner: script que ejecuta el comando y devuelve la salida
+  /w/<slug>.sh|.ps1      watch: espera nuevas versiones y pregunta antes de cada una
+                         (?direct=1: watch directo, las ejecuta sin preguntar)
+  /o/<slug>              salidas de las ejecuciones
+  /api/...               API JSON usada por la interfaz web
+Ver README.md para los detalles.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import sys
+import threading
+import time
+import traceback
+import unicodedata
+from datetime import datetime, timezone
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote
+
+# ── Configuración ─────────────────────────────────────────────────────────────
+
+BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+DATA_FILE  = os.environ.get("RELAY_DATA") or os.path.join(BASE_DIR, "pastes.json")
+TOKEN_FILE = os.path.join(BASE_DIR, ".relay-token")
+HOST       = os.environ.get("RELAY_HOST", "0.0.0.0")
+PORT       = int(os.environ.get("RELAY_PORT", "5000"))
+DEBUG      = os.environ.get("RELAY_DEBUG") == "1"
+NOAUTH     = os.environ.get("RELAY_NOAUTH") == "1"
+
+MAX_HISTORY     = 20                # versiones anteriores guardadas por paste
+MAX_KB          = 512               # tamaño máximo de un paste
+MAX_RUNS        = 10                # ejecuciones guardadas por canal
+MAX_OUTPUT      = 256 * 1024        # bytes de salida guardados por ejecución (cola)
+API_MAX_WAIT    = 30                # long-poll de la API web
+RUNNER_MAX_WAIT = 60                # long-poll del modo watch
+OUTPUT_MAX_WAIT = 300               # long-poll de /o/<slug>?wait=
+ACCESS_TTL      = 3600              # s que duran las solicitudes pendientes o rechazadas
+MAX_PENDING     = 20                # solicitudes pendientes a la vez (se descartan las viejas)
+COOKIE_AGE      = 365 * 24 * 3600
+
+SHELLS   = ("auto", "bash", "powershell", "cmd")
+RUN_EXT  = {"sh": "bash", "ps1": "powershell", "cmd": "cmd"}
+SLUG_RE  = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+MAX_BODY = 16 * 1024 * 1024         # cuerpo máximo de una petición (la salida se recorta a MAX_OUTPUT)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ── Capa HTTP mínima (solo librería estándar) ─────────────────────────────────
+
+class Request:
+    """Lo que la app necesita de una petición (interfaz al estilo de request/args/headers)."""
+
+    def __init__(self, handler: BaseHTTPRequestHandler):
+        raw = handler.path.split("#", 1)[0]
+        path, _, query = raw.partition("?")
+        self.method = handler.command
+        self.path = unquote(path) or "/"
+        self.args = {k: v[0] for k, v in parse_qs(query, keep_blank_values=True).items()}
+        self.headers = handler.headers          # insensible a mayúsculas; valores en Latin-1
+        self.remote_addr = handler.client_address[0]
+        self.host = handler.headers.get("Host") or f"localhost:{PORT}"
+        self.host_url = f"http://{self.host}/"
+        self.cookies: dict = {}
+        try:
+            jar = SimpleCookie()
+            jar.load(handler.headers.get("Cookie") or "")
+            self.cookies = {k: m.value for k, m in jar.items()}
+        except CookieError:
+            pass
+        self.body = b""
+        self.body_read = False
+
+    def read_body(self, rfile) -> None:
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            raise ApiError(411, "se requiere Content-Length (no se admite chunked)")
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            return
+        try:
+            n = int(cl)
+        except ValueError:
+            raise ApiError(400, "Content-Length inválido")
+        if n < 0:
+            raise ApiError(400, "Content-Length inválido")
+        if n > MAX_BODY:
+            raise ApiError(413, "demasiado grande")
+        self.body = rfile.read(n)
+        if len(self.body) != n:
+            raise ApiError(400, "cuerpo incompleto")
+        self.body_read = True
+
+    def get_data(self, cache: bool = True, as_text: bool = False):
+        return self.body.decode("utf-8", "replace") if as_text else self.body
+
+    def get_json(self, silent: bool = True):
+        """Solo con Content-Type: application/json (protección anti-CSRF); si no, None."""
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not (ctype == "application/json"
+                or (ctype.startswith("application/") and ctype.endswith("+json"))):
+            return None
+        try:
+            return json.loads(self.body)
+        except ValueError:
+            return None
+
+
+class _RequestProxy:
+    """`request` global por hilo (cada petición se atiende en su propio hilo)."""
+    _local = threading.local()
+
+    def __getattr__(self, name):
+        return getattr(self._local.req, name)
+
+
+request = _RequestProxy()
+
+
+class Response:
+    def __init__(self, body: bytes | str = b"", status: int = 200,
+                 content_type: str = "text/plain; charset=utf-8", headers: dict | None = None):
+        self.body = body.encode() if isinstance(body, str) else body
+        self.status = status
+        self.headers = {"Content-Type": content_type, **(headers or {})}
+        self.cookies: list[str] = []
+
+
+def json_response(obj, status: int = 200) -> Response:
+    return Response(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), status,
+                    "application/json")
+
+
+def jsonify(*args, **kwargs) -> Response:
+    return json_response(args[0] if args else kwargs)
+
+
+def redirect(location: str) -> Response:
+    return Response(b"", 302, headers={"Location": location})
+
+
+class App:
+    """Enrutador: lista de (regex, métodos, handler, pública). `<x>` = segmento sin '/'."""
+
+    def __init__(self):
+        self.routes: list = []
+
+    def route(self, path: str, methods=("GET",), access: str | None = None):
+        """access: "public", "read" o "write". Por defecto GET → read y el resto → write."""
+        regex = re.compile("^" + re.sub(r"<(\w+)>", r"(?P<\1>[^/]+)", path) + "$")
+
+        def deco(fn):
+            self.routes.append((regex, tuple(methods), fn, access))
+            return fn
+        return deco
+
+    def get(self, path, **kw):    return self.route(path, ("GET",), **kw)
+    def post(self, path, **kw):   return self.route(path, ("POST",), **kw)
+    def put(self, path, **kw):    return self.route(path, ("PUT",), **kw)
+    def delete(self, path, **kw): return self.route(path, ("DELETE",), **kw)
+
+    def dispatch(self, req: Request, rfile) -> Response:
+        method = "GET" if req.method == "HEAD" else req.method
+        allowed: set = set()
+        for regex, methods, fn, access in self.routes:
+            m = regex.match(req.path)
+            if not m:
+                continue
+            allowed.update(methods)
+            if method in methods:
+                break
+        else:
+            if not allowed:
+                return err_response(404, "no encontrado")
+            resp = err_response(405, "método no permitido")
+            resp.headers["Allow"] = ", ".join(sorted(allowed | ({"HEAD"} if "GET" in allowed else set())))
+            return resp
+        need = access or ("read" if method == "GET" else "write")
+        if need != "public":
+            have = current_role()
+            if have == "none":
+                return err_response(401, "acceso requerido: token (?k=TOKEN o cabecera X-Token) "
+                                         "o una solicitud de acceso aprobada")
+            if need == "write" and have != "write":
+                return err_response(403, "solo lectura: hace falta el token para modificar")
+        req.read_body(rfile)
+        rv = fn(**m.groupdict())
+        if isinstance(rv, tuple):        # (respuesta, status)
+            resp, resp.status = rv[0], rv[1]
+            return resp
+        return rv
+
+
+app = App()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "Relay"
+    sys_version = ""
+    timeout = 300                       # socket inactivo (no afecta a los long-poll)
+
+    def _handle(self):
+        req = Request(self)
+        _RequestProxy._local.req = req
+        try:
+            try:
+                resp = app.dispatch(req, self.rfile)
+            except ApiError as e:
+                resp = err_response(e.status, e.msg)
+            except Exception:
+                traceback.print_exc()
+                resp = err_response(500, "error interno")
+            if not req.body_read:
+                self._discard_body()
+            self._send(resp, head=req.method == "HEAD")
+        finally:
+            _RequestProxy._local.req = None
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _handle
+
+    def handle_expect_100(self):
+        """Sin «100 Continue» si el cuerpo es demasiado grande: el cliente recibe el 413
+        sin llegar a subirlo."""
+        try:
+            if int(self.headers.get("Content-Length") or 0) > MAX_BODY:
+                return True
+        except ValueError:
+            pass
+        return super().handle_expect_100()
+
+    def _discard_body(self) -> None:
+        """Descarta un cuerpo no leído (401, 404, 413…). Cerrar el socket con datos sin
+        leer provoca un RST que puede hacer que el cliente pierda la respuesta."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        if n > MAX_BODY:
+            self.close_connection = True
+            if "100-continue" in (self.headers.get("Expect") or "").lower() or n > 4 * MAX_BODY:
+                return                      # el cliente no lo mandará (o es enorme)
+        while n > 0:
+            chunk = self.rfile.read(min(n, 65536))
+            if not chunk:
+                self.close_connection = True
+                return
+            n -= len(chunk)
+
+    def _send(self, resp: Response, head: bool) -> None:
+        self.send_response(resp.status)
+        for k, v in resp.headers.items():
+            self.send_header(k, re.sub(r"[\r\n]+", " ", str(v)))
+        for c in resp.cookies:
+            self.send_header("Set-Cookie", c)
+        no_body = resp.status == 204 or resp.status == 304 or resp.status < 200
+        if not no_body:
+            self.send_header("Content-Length", str(len(resp.body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        if not head and not no_body:
+            self.wfile.write(resp.body)
+
+    def log_request(self, code="-", size="-"):
+        if DEBUG:   # sin query: el token va en ?k=
+            path = self.path.split("?", 1)[0]
+            sys.stderr.write(f"{self.address_string()} {self.command} {path} {code}\n")
+
+    def log_message(self, fmt, *args):
+        if DEBUG:
+            sys.stderr.write(f"{self.address_string()} {fmt % args}\n")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    address_family = socket.AF_INET6 if ":" in HOST else socket.AF_INET
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, socket.timeout)):
+            return                      # el cliente se fue (p. ej. cortó un long-poll)
+        super().handle_error(request, client_address)
+
+
+# ── Token ─────────────────────────────────────────────────────────────────────
+
+def load_token() -> str | None:
+    if NOAUTH:
+        return None
+    env = os.environ.get("RELAY_TOKEN")
+    if env:
+        if not TOKEN_RE.match(env):
+            raise SystemExit("RELAY_TOKEN debe tener 8-128 caracteres [A-Za-z0-9_-]")
+        return env
+    try:
+        with open(TOKEN_FILE, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if TOKEN_RE.match(tok):
+            return tok
+    except FileNotFoundError:
+        pass
+    tok = secrets.token_urlsafe(12)
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(tok + "\n")
+    return tok
+
+
+TOKEN = load_token()
+
+
+def token_ok(candidate: str | None) -> bool:
+    if TOKEN is None:
+        return True
+    return bool(candidate) and hmac.compare_digest(candidate.encode(), TOKEN.encode())
+
+
+def request_token() -> str | None:
+    return (request.args.get("k") or request.headers.get("X-Token")
+            or request.cookies.get("relay_token"))
+
+
+def current_role() -> str:
+    """"write" con el token; "read" con una solicitud de acceso aprobada; si no, "none"."""
+    if token_ok(request_token()):
+        return "write"
+    with store.lock:
+        a = find_access(request.cookies.get("relay_view"))
+        if a and a["status"] == "approved":
+            a["last_seen"] = now()          # en memoria; se guarda con el próximo cambio
+            return "read"
+    return "none"
+
+
+# ── Errores ───────────────────────────────────────────────────────────────────
+
+class ApiError(Exception):
+    def __init__(self, status: int, msg: str):
+        super().__init__(msg)
+        self.status, self.msg = status, msg
+
+
+def err_response(status: int, msg: str) -> Response:
+    """JSON {error} bajo /api/, texto plano en el resto."""
+    if request.path.startswith("/api/"):
+        resp = json_response({"error": msg}, status)
+    else:
+        resp = Response(msg + "\n", status)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+# ── Persistencia ──────────────────────────────────────────────────────────────
+
+def slugify(text: str) -> str:
+    slug = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", slug).strip("-").lower()
+    return slug[:60] or "paste"
+
+
+def unique_slug(base: str, pastes: dict, exclude: str | None = None) -> str:
+    slug, n = base, 1
+    while slug in pastes and slug != exclude:
+        slug = f"{base[:74]}-{n}"
+        n += 1
+    return slug
+
+
+WELCOME = """\
+# Relay
+
+Pastebin local con historial y canales de comandos.
+
+## Canales de comandos
+Cada paste es un canal. En el panel «Ejecutar» copias un oneliner (bash,
+PowerShell o cmd), lo pegas en la otra PC y ejecuta la versión guardada del
+paste. La salida vuelve sola a este panel. El oneliner no cambia: en las
+siguientes iteraciones basta con ↑ + Enter en la otra PC.
+
+## Atajos
+- Ctrl+S / Cmd+S — Guardar
+- Tab — Indentar
+
+Más detalles en README.md.
+"""
+
+
+class Store:
+    """Base de datos en memoria + volcado atómico a JSON. Todo bajo un único lock."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.access_ver = 0                 # cambia con cada cambio en las solicitudes de acceso
+        self.db = self._load()
+        self.db.setdefault("access", {})    # solicitudes de acceso (no cuenta como migración)
+
+    # .. carga y migración ..
+    def _load(self) -> dict:
+        if not os.path.exists(self.path):
+            db = {"pastes": {}, "runs": {}}
+            db["pastes"]["bienvenida"] = new_paste("bienvenida", "¡Bienvenido a Relay!",
+                                                   "markdown", WELCOME)
+            self.db = db
+            self.save()
+            return db
+        with open(self.path, encoding="utf-8") as f:
+            db = json.load(f)
+        if self._migrate(db):
+            backup = f"{self.path}.bak-pre-migracion"
+            if not os.path.exists(backup):
+                shutil.copy2(self.path, backup)
+            self.db = db
+            self.save()
+        return db
+
+    @staticmethod
+    def _migrate(db: dict) -> bool:
+        changed = False
+        if "runs" not in db:
+            db["runs"] = {}
+            changed = True
+        pastes = db.setdefault("pastes", {})
+        # Unificar espacios de nombres: 'slug__x' (curl) → 'x'
+        for key in [k for k in pastes if k.startswith("slug__")]:
+            p = pastes.pop(key)
+            new = unique_slug(key[len("slug__"):] or "paste", pastes)
+            pastes[new] = p
+            changed = True
+        for key, p in pastes.items():
+            if p.get("id") != key:
+                p["id"] = key
+                changed = True
+            hist = p.setdefault("history", [])
+            for field, default in (("title", key), ("lang", "plain"), ("content", ""),
+                                   ("shell", "auto"), ("run_seq", 0),
+                                   ("created", now()), ("updated", now())):
+                if field not in p:
+                    p[field] = default
+                    changed = True
+            if "rev" not in p:
+                for i, h in enumerate(hist, 1):
+                    h.setdefault("rev", i)
+                p["rev"] = len(hist) + 1
+                changed = True
+        return changed
+
+    def save(self) -> None:
+        with self.lock:
+            tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.db, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            self.cond.notify_all()
+
+    # .. accesos ..
+    @property
+    def pastes(self) -> dict:
+        return self.db["pastes"]
+
+    def runs(self, pid: str) -> list:
+        return self.db["runs"].get(pid, [])
+
+    def get(self, pid: str) -> dict:
+        p = self.pastes.get(pid)
+        if p is None:
+            raise ApiError(404, f"no existe '{pid}'")
+        return p
+
+
+def new_paste(pid: str, title: str, lang: str, content: str, shell: str = "auto") -> dict:
+    ts = now()
+    return {"id": pid, "title": title, "lang": lang, "shell": shell, "content": content,
+            "rev": 1, "run_seq": 0, "created": ts, "updated": ts, "history": []}
+
+
+def set_content(p: dict, content: str) -> bool:
+    """Actualiza el contenido guardando la versión anterior. Devuelve si cambió."""
+    if content == p["content"]:
+        return False
+    if p["content"]:
+        hist = p["history"]
+        hist.append({"saved_at": p["updated"], "content": p["content"], "rev": p["rev"]})
+        p["history"] = hist[-MAX_HISTORY:]
+    p["content"] = content
+    p["rev"] += 1
+    return True
+
+
+def content_at_rev(p: dict, rev: int) -> str | None:
+    if rev == p["rev"]:
+        return p["content"]
+    for h in p["history"]:
+        if h.get("rev") == rev:
+            return h["content"]
+    return None
+
+
+store = Store(DATA_FILE)
+
+
+# ── Validación ────────────────────────────────────────────────────────────────
+
+def json_body() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "se esperaba un objeto JSON (Content-Type: application/json)")
+    return data
+
+
+def opt_str(data: dict, key: str, maxlen: int | None = None) -> str | None:
+    v = data.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise ApiError(400, f"'{key}' debe ser texto")
+    return v[:maxlen] if maxlen else v
+
+
+def check_size(content: str) -> None:
+    if len(content.encode()) > MAX_KB * 1024:
+        raise ApiError(413, f"supera {MAX_KB} KB")
+
+
+def check_shell(shell: str | None) -> str | None:
+    if shell is not None and shell not in SHELLS:
+        raise ApiError(400, f"shell inválida (usa {', '.join(SHELLS)})")
+    return shell
+
+
+def check_slug(slug: str) -> str:
+    if not SLUG_RE.match(slug):
+        raise ApiError(400, "slug inválido (usa solo letras, números, - _; máx. 80)")
+    return slug
+
+
+def int_arg(name: str, default: int | None = None, maximum: int | None = None) -> int | None:
+    raw = request.args.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ApiError(400, f"'{name}' debe ser un entero")
+    if v < 0:
+        raise ApiError(400, f"'{name}' debe ser >= 0")
+    return min(v, maximum) if maximum is not None else v
+
+
+# ── Serialización ─────────────────────────────────────────────────────────────
+
+def summary(p: dict) -> dict:
+    runs = store.runs(p["id"])
+    last = runs[-1] if runs else None
+    return {
+        "id": p["id"], "title": p["title"], "lang": p["lang"], "shell": p["shell"],
+        "content": p["content"], "created": p["created"], "updated": p["updated"],
+        "rev": p["rev"], "history_count": len(p["history"]), "runs_count": len(runs),
+        "last_run": ({"id": last["id"], "exit": last["exit"], "host": last["host"],
+                      "at": last["at"]} if last else None),
+    }
+
+
+def full(p: dict) -> dict:
+    d = summary(p)
+    d["history"] = list(p["history"])
+    return d
+
+
+# ── URLs y oneliners ──────────────────────────────────────────────────────────
+
+def lan_ip() -> str | None:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("10.255.255.255", 1))    # no envía nada; solo elige la interfaz
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except OSError:
+        return None
+
+
+def base_url() -> str:
+    """URL con la que otras PCs llegan al servidor (evita 'localhost' en los oneliners)."""
+    host = request.host
+    name, _, port = host.rpartition(":") if host.count(":") == 1 else (host, "", "")
+    if (name or host) in ("localhost", "127.0.0.1", "[::1]"):
+        ip = lan_ip()
+        if ip:
+            return f"http://{ip}:{port or PORT}"
+    return request.host_url.rstrip("/")
+
+
+def _url(base: str, path: str, **params) -> str:
+    """URL para las otras PCs: sin token (runners, watch y envío de salidas son públicos)."""
+    q = [f"{k}={v}" for k, v in params.items() if v is not None]
+    return f"{base}{path}" + ("?" + "&".join(q) if q else "")
+
+
+def oneliners(slug: str, base: str) -> dict:
+    def sh(url):  return f"bash -c \"$(curl -fsS '{url}')\""
+    def ps(url):  return f"irm '{url}' | iex"
+    def cmd(url): return f'curl -fsSo "%TEMP%\\relay-{slug}.cmd" "{url}" && "%TEMP%\\relay-{slug}.cmd"'
+    return {
+        "bash": {"interactive": sh(_url(base, f"/r/{slug}.sh", i=1)),
+                 "direct":      sh(_url(base, f"/r/{slug}.sh")),
+                 "watch":       sh(_url(base, f"/w/{slug}.sh")),
+                 "watch_direct": sh(_url(base, f"/w/{slug}.sh", direct=1))},
+        "powershell": {"interactive": ps(_url(base, f"/r/{slug}.ps1", i=1)),
+                       "direct":      ps(_url(base, f"/r/{slug}.ps1")),
+                       "watch":       ps(_url(base, f"/w/{slug}.ps1")),
+                       "watch_direct": ps(_url(base, f"/w/{slug}.ps1", direct=1))},
+        "cmd": {"interactive": cmd(_url(base, f"/r/{slug}.cmd", i=1)),
+                "direct":      cmd(_url(base, f"/r/{slug}.cmd")),
+                "watch":       None,
+                "watch_direct": None},
+    }
+
+
+# ── Runners (scripts que se sirven a las otras PCs) ──────────────────────────
+
+def _sq(s: str) -> str:
+    """Comilla simple segura para bash."""
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def render_sh(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if not content.endswith("\n"):
+        content += "\n"
+    delim = "__RELAY_EOF_" + secrets.token_hex(6)
+    while delim in content:
+        delim = "__RELAY_EOF_" + secrets.token_hex(6)
+    confirm = ""
+    if interactive:
+        confirm = f"""\
+  printf '\\033[36m── Relay · canal %s (rev %s) ──\\033[0m\\n' {_sq(slug)} {rev} >&2
+  printf '%s\\n' "$__relay_c" >&2
+  printf '\\033[36m──\\033[0m\\n' >&2
+  local __relay_a=''
+  if ! read -r -p '¿Ejecutar? [s/N] ' __relay_a </dev/tty; then echo >&2; echo 'cancelado' >&2; return 1; fi
+  case "$__relay_a" in [sSyY]*) ;; *) echo 'cancelado' >&2; return 1 ;; esac
+"""
+    return f"""\
+# Relay runner · canal {slug} · rev {rev}
+__relay_main() {{
+  local __relay_u={_sq(out_url)}
+  local __relay_c
+  __relay_c=$(cat <<'{delim}'
+{content}{delim}
+)
+{confirm}  local __relay_o __relay_rc __relay_t0=$SECONDS
+  __relay_o=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
+  trap ':' INT
+  "${{RELAY_SHELL:-bash}}" -c "$__relay_c" 2>&1 | tee "$__relay_o"
+  __relay_rc=${{PIPESTATUS[0]}}
+  trap - INT
+  if curl -fsS -m 30 -o /dev/null --data-binary @"$__relay_o" \\
+      -H 'Content-Type: text/plain; charset=utf-8' \\
+      -H "X-Exit: $__relay_rc" -H "X-Duration: $((SECONDS - __relay_t0))" \\
+      -H "X-Host: ${{HOSTNAME:-$(uname -n 2>/dev/null)}}" \\
+      -H "X-User: ${{USER:-$(id -un 2>/dev/null)}}" \\
+      -H "X-Shell: ${{RELAY_SHELL:-bash}}" "$__relay_u"; then
+    printf '\\033[2m[relay] salida enviada (exit %s)\\033[0m\\n' "$__relay_rc" >&2
+  else
+    printf '[relay] no se pudo enviar la salida\\n' >&2
+  fi
+  rm -f "$__relay_o"
+  return "$__relay_rc"
+}}
+__relay_main
+"""
+
+
+def render_ps(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+    # Todo el script es ASCII: Windows PowerShell 5.1 decodifica text/plain como Latin-1.
+    # El comando y el slug van en base64 (UTF-8) para evitar problemas de comillas y acentos.
+    b64 = base64.b64encode(content.encode()).decode()
+    confirm = ""
+    if interactive:
+        confirm = f"""\
+Write-Host ('-- Relay: canal {slug} (rev {rev}) --') -ForegroundColor Cyan
+Write-Host $relay_c
+Write-Host '--' -ForegroundColor Cyan
+$relay_a = Read-Host 'Ejecutar? [s/N]'
+if ($relay_a -notmatch '^[sSyY]') {{ Write-Host 'cancelado'; return }}
+"""
+    return f"""\
+# Relay runner - canal {slug} - rev {rev}
+& {{
+$relay_u = '{out_url}'
+$relay_c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))
+{confirm}$relay_e0 = $Error.Count
+$relay_fail = $false
+$relay_o = New-Object System.Collections.Generic.List[object]
+$global:LASTEXITCODE = 0
+$relay_sw = [Diagnostics.Stopwatch]::StartNew()
+try {{ & ([scriptblock]::Create($relay_c)) *>&1 | ForEach-Object {{ $relay_o.Add($_); $_ }} | Out-Host }}
+catch {{ $relay_fail = $true; $relay_o.Add($_); $_ | Out-Host }}
+$relay_sw.Stop()
+$relay_rc = if ($relay_fail) {{ 1 }} elseif ($global:LASTEXITCODE) {{ $global:LASTEXITCODE }} elseif ($Error.Count -gt $relay_e0) {{ 1 }} else {{ 0 }}
+$relay_t = ($relay_o | Out-String -Width 4096)
+$relay_q = '&x=' + $relay_rc + '&d=' + $relay_sw.Elapsed.TotalSeconds.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) + '&h=' + [uri]::EscapeDataString([Environment]::MachineName) + '&u=' + [uri]::EscapeDataString([Environment]::UserName) + '&s=' + [uri]::EscapeDataString('powershell ' + $PSVersionTable.PSVersion)
+try {{
+  Invoke-RestMethod -Method Post -Uri ($relay_u + $relay_q) -Body ([Text.Encoding]::UTF8.GetBytes($relay_t)) -ContentType 'text/plain; charset=utf-8' | Out-Null
+  Write-Host "[relay] salida enviada (exit $relay_rc)" -ForegroundColor DarkGray
+}} catch {{ Write-Warning "[relay] no se pudo enviar la salida: $_" }}
+}}
+"""
+
+
+def _cmd_echo(line: str) -> str:
+    """Escapa una línea para mostrarla con echo( en un .cmd (consciente de comillas)."""
+    out, quoted = [], False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+            out.append(ch)
+        elif ch == "%":
+            out.append("%%")
+        elif not quoted and ch in "^&|<>":
+            out.append("^" + ch)
+        else:
+            out.append(ch)
+    return "echo(" + "".join(out)
+
+
+def render_cmd(slug: str, rev: int, content: str, interactive: bool, out_url: str) -> str:
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    out_file = f"%TEMP%\\relay-{slug}-out.txt"
+    script = [
+        "@echo off",
+        f"rem Relay runner - canal {slug} - rev {rev}",
+        "setlocal",
+        'set "RELAY_CP="',
+        "for /f \"tokens=2 delims=:.\" %%a in ('chcp') do set \"RELAY_CP=%%a\"",
+        "chcp 65001 >nul",
+        "set \"RELAY_RC=1\"",
+        f'set "RELAY_O={out_file}"',
+    ]
+    if interactive:
+        script += [f"echo -- Relay: canal {slug} (rev {rev}) --"]
+        script += [_cmd_echo(l) for l in lines]
+        script += [
+            "echo --",
+            'set "RELAY_A="',
+            'set /p "RELAY_A=Ejecutar? [s/N] "',
+            'if /i not "%RELAY_A%"=="s" if /i not "%RELAY_A%"=="y" (echo cancelado& goto :relay_end)',
+        ]
+    script += [
+        'call :relay_cmd > "%RELAY_O%" 2>&1',
+        'set "RELAY_RC=%ERRORLEVEL%"',
+        'type "%RELAY_O%"',
+        'curl -fsS -m 30 -o nul --data-binary "@%RELAY_O%" -H "Content-Type: text/plain; charset=utf-8" '
+        '-H "X-Exit: %RELAY_RC%" -H "X-Host: %COMPUTERNAME%" -H "X-User: %USERNAME%" -H "X-Shell: cmd" '
+        f'"{out_url}" && echo [relay] salida enviada (exit %RELAY_RC%) '
+        "|| echo [relay] no se pudo enviar la salida",
+        'del "%RELAY_O%" >nul 2>&1',
+        ":relay_end",
+        "if defined RELAY_CP chcp %RELAY_CP% >nul",
+        "endlocal & exit /b %RELAY_RC%",
+        "",
+        ":relay_cmd",
+        *lines,
+        "goto :eof",
+        "",
+    ]
+    return "\r\n".join(script)
+
+
+RENDER = {"bash": render_sh, "powershell": render_ps, "cmd": render_cmd}
+
+
+def render_watch_sh(slug: str, base: str, direct: bool = False) -> str:
+    url = _url(base, f"/r/{slug}.sh", i=0 if direct else 1)
+    how = "directo: ejecuta cada versión sin preguntar" if direct else "pide confirmación en cada versión"
+    return f"""\
+# Relay watch{" directo" if direct else ""} · canal {slug}
+__relay_watch() {{
+  local __relay_h __relay_s __relay_nr __relay_rev=0
+  __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
+  trap 'rm -f "$__relay_h"; echo; exit 130' INT
+  printf '\\033[36m[relay] vigilando canal %s (%s) — Ctrl+C para salir\\033[0m\\n' {_sq(slug)} {_sq(how)} >&2
+  while :; do
+    __relay_s=$(curl -fsS -m 90 -D "$__relay_h" {_sq(url)}"&after=$__relay_rev&wait=55") || {{ sleep 3; continue; }}
+    __relay_nr=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^[Xx]-[Rr]ev: *//p' | tail -n 1)
+    [ -n "$__relay_nr" ] && __relay_rev=$__relay_nr
+    [ -n "$__relay_s" ] && bash -c "$__relay_s"
+  done
+}}
+__relay_watch
+"""
+
+
+def render_watch_ps(slug: str, base: str, direct: bool = False) -> str:
+    url = _url(base, f"/r/{slug}.ps1", i=0 if direct else 1)
+    how = "directo: ejecuta cada version sin preguntar" if direct else "pide confirmacion en cada version"
+    return f"""\
+# Relay watch{" directo" if direct else ""} - canal {slug}
+& {{
+$relay_rev = 0
+Write-Host '[relay] vigilando canal {slug} ({how}) - Ctrl+C para salir' -ForegroundColor Cyan
+while ($true) {{
+  try {{ $relay_r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri ('{url}&after=' + $relay_rev + '&wait=55') }}
+  catch {{ Start-Sleep -Seconds 3; continue }}
+  $relay_nr = @($relay_r.Headers['X-Rev'])[0]
+  if ($relay_nr) {{ $relay_rev = [int]$relay_nr }}
+  if ($relay_r.StatusCode -eq 200 -and $relay_r.Content) {{ Invoke-Expression ([string]$relay_r.Content) }}
+}}
+}}
+"""
+
+
+def text(body: str, status: int = 200, **headers) -> Response:
+    resp = Response(body, status, headers={"Cache-Control": "no-store"})
+    for k, v in headers.items():
+        resp.headers[k.replace("_", "-")] = str(v)
+    return resp
+
+
+def detect_shell(p: dict) -> str:
+    if p["shell"] != "auto":
+        return p["shell"]
+    ua = request.headers.get("User-Agent", "")
+    return "powershell" if "PowerShell" in ua else "bash"
+
+
+@app.get("/r/<name>", access="public")      # oneliners sin token
+def runner(name):
+    slug, _, ext = name.partition(".")
+    check_slug(slug)
+    if ext and ext not in RUN_EXT:
+        raise ApiError(404, "extensión desconocida (usa .sh, .ps1 o .cmd)")
+    interactive = request.args.get("i", "") in ("1", "true", "s", "y")
+    after = int_arg("after")
+    wait  = int_arg("wait", 0, RUNNER_MAX_WAIT)
+    want_rev = int_arg("rev")
+
+    with store.lock:
+        if after is not None and wait:
+            store.cond.wait_for(
+                lambda: slug not in store.pastes or store.pastes[slug]["rev"] > after, wait)
+        p = store.get(slug)
+        if after is not None and p["rev"] <= after:
+            return text("", 204, X_Rev=p["rev"])
+        shell = RUN_EXT[ext] if ext else detect_shell(p)
+        rev = want_rev if want_rev is not None else p["rev"]
+        content = content_at_rev(p, rev)
+    if content is None:
+        raise ApiError(404, f"la revisión {rev} ya no está en el historial")
+    if not content.strip():
+        raise ApiError(409, f"el canal '{slug}' está vacío")
+
+    out_url = _url(base_url(), f"/o/{slug}", rev=rev)
+    script = RENDER[shell](slug, rev, content, interactive, out_url)
+    return text(script, X_Rev=rev, X_Shell=shell)
+
+
+@app.get("/w/<name>", access="public")
+def watcher(name):
+    slug, _, ext = name.partition(".")
+    check_slug(slug)
+    with store.lock:
+        p = store.get(slug)
+        shell = RUN_EXT.get(ext) if ext else detect_shell(p)
+    direct = request.args.get("direct", "") in ("1", "true", "s", "y")
+    if shell == "bash":
+        return text(render_watch_sh(slug, base_url(), direct))
+    if shell == "powershell":
+        return text(render_watch_ps(slug, base_url(), direct))
+    raise ApiError(400, "watch solo existe para bash (.sh) y PowerShell (.ps1)")
+
+
+# ── Salidas de ejecución (/o/<slug>) ──────────────────────────────────────────
+
+def _meta(header: str, param: str, maxlen: int = 100) -> str | None:
+    v = request.args.get(param)
+    if v is None:
+        v = request.headers.get(header)
+        if v is not None:   # las cabeceras llegan como Latin-1; normalmente son UTF-8
+            v = v.encode("latin-1", "replace").decode("utf-8", "replace")
+    return v.strip()[:maxlen] if v else None
+
+
+def _num(v: str | None, cast):
+    try:
+        return cast(v) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
+@app.post("/o/<slug>", access="public")     # lo usan los runners, que no llevan token
+def post_output(slug):
+    check_slug(slug)
+    raw = request.get_data(cache=False)
+    truncated = len(raw) > MAX_OUTPUT
+    if truncated:
+        raw = raw[-MAX_OUTPUT:]
+    output = raw.decode("utf-8", "replace")
+    with store.lock:
+        p = store.get(slug)
+        p["run_seq"] += 1
+        run = {
+            "id": p["run_seq"], "at": now(),
+            "host": _meta("X-Host", "h") or request.remote_addr,
+            "user": _meta("X-User", "u"), "shell": _meta("X-Shell", "s", 60),
+            "ip": request.remote_addr,
+            "exit": _num(_meta("X-Exit", "x"), int),
+            "duration": _num(_meta("X-Duration", "d"), float),
+            "rev": _num(request.args.get("rev"), int),
+            "output": output, "truncated": truncated,
+        }
+        runs = store.db["runs"].setdefault(slug, [])
+        runs.append(run)
+        del runs[:-MAX_RUNS]
+        store.save()
+    return text(f"ok #{run['id']}\n")
+
+
+def _run_headers(run: dict) -> dict:
+    return {"X_Run": run["id"], "X_Exit": "" if run["exit"] is None else run["exit"],
+            "X_Rev": run["rev"] or "", "X_Host": (run["host"] or "").encode().decode("latin-1")}
+
+
+@app.get("/o/<slug>")
+def get_output(slug):
+    """Última salida (cruda), con exit/rev/host en cabeceras X-*.
+
+    ?wait=N   espera hasta N s a una salida nueva (posterior a la petición)
+    ?after=ID solo ejecuciones con id > ID (devuelve la más antigua de ellas)
+    ?rev=R    solo ejecuciones de la revisión R o posterior (útil para agentes:
+              escribir rev R en /p/<slug> y luego esperar su salida)
+    """
+    check_slug(slug)
+    wait    = int_arg("wait", 0, OUTPUT_MAX_WAIT)
+    after   = int_arg("after")
+    min_rev = int_arg("rev")
+
+    def matching():
+        rs = store.runs(slug)
+        if after is not None:
+            rs = [r for r in rs if r["id"] > after]
+        if min_rev is not None:
+            rs = [r for r in rs if (r["rev"] or 0) >= min_rev]
+        return rs
+
+    with store.lock:
+        store.get(slug)
+        if wait:
+            if after is None and min_rev is None:
+                runs = store.runs(slug)
+                after = runs[-1]["id"] if runs else 0
+            store.cond.wait_for(lambda: slug not in store.pastes or matching(), wait)
+            store.get(slug)
+        runs = matching()
+        if not runs:
+            return text("(sin salidas)\n", 204 if wait else 404)
+        run = runs[0] if (after is not None or min_rev is not None) else runs[-1]
+    return text(run["output"], **_run_headers(run))
+
+
+@app.get("/o/<slug>/list")
+def list_output(slug):
+    check_slug(slug)
+    with store.lock:
+        store.get(slug)
+        runs = list(reversed(store.runs(slug)))
+    if not runs:
+        return text("(sin salidas)\n")
+    lines = [f"{'#':<5} {'EXIT':<5} {'REV':<5} {'HOST':<20} {'FECHA':<17} BYTES", "─" * 64]
+    for r in runs:
+        ex = "?" if r["exit"] is None else str(r["exit"])
+        lines.append(f"{r['id']:<5} {ex:<5} {str(r['rev'] or '?'):<5} {(r['host'] or '')[:20]:<20} "
+                     f"{r['at'][:16].replace('T', ' '):<17} {len(r['output'].encode())}")
+    return text("\n".join(lines) + "\n")
+
+
+@app.delete("/o/<slug>")
+def clear_output(slug):
+    check_slug(slug)
+    with store.lock:
+        store.get(slug)
+        store.db["runs"].pop(slug, None)
+        store.save()
+    return text(f"✓ salidas de '{slug}' borradas\n")
+
+
+# ── API JSON (interfaz web) ───────────────────────────────────────────────────
+
+@app.get("/api/config", access="public")
+def api_config():
+    ip = lan_ip()
+    role = current_role()
+    return jsonify(auth=TOKEN is not None, role=role, can_write=role == "write",
+                   lan_urls=[f"http://{ip}:{PORT}"] if ip else [])
+
+
+@app.get("/api/pastes")
+def list_pastes():
+    with store.lock:
+        return jsonify([summary(p) for p in store.pastes.values()])
+
+
+@app.post("/api/pastes")
+def create_paste():
+    data    = json_body()
+    title   = (opt_str(data, "title", 80) or "").strip() or "Sin título"
+    lang    = opt_str(data, "lang", 20) or "plain"
+    content = opt_str(data, "content") or ""
+    shell   = check_shell(opt_str(data, "shell")) or "auto"
+    slug    = opt_str(data, "slug")
+    check_size(content)
+    with store.lock:
+        if slug:
+            check_slug(slug)
+            if slug in store.pastes:
+                raise ApiError(409, f"el slug '{slug}' ya existe")
+        else:
+            slug = unique_slug(slugify(title), store.pastes)
+        p = new_paste(slug, title, lang, content, shell)
+        store.pastes[slug] = p
+        store.save()
+        return jsonify(full(p)), 201
+
+
+@app.get("/api/pastes/<pid>")
+def get_paste(pid):
+    with store.lock:
+        return jsonify(full(store.get(pid)))
+
+
+@app.put("/api/pastes/<pid>")
+def update_paste(pid):
+    data    = json_body()
+    title   = opt_str(data, "title", 80)
+    lang    = opt_str(data, "lang", 20)
+    content = opt_str(data, "content")
+    shell   = check_shell(opt_str(data, "shell"))
+    slug    = opt_str(data, "slug")
+    if content is not None:
+        check_size(content)
+    if slug is not None:
+        check_slug(slug)
+    with store.lock:
+        p = store.get(pid)
+        if slug is not None and slug != pid and slug in store.pastes:
+            raise ApiError(409, f"el slug '{slug}' ya existe")
+        changed = False
+        if content is not None:
+            changed |= set_content(p, content)
+        for key, val in (("title", (title or "").strip() or None), ("lang", lang), ("shell", shell)):
+            if val is not None and val != p[key]:
+                p[key] = val
+                changed = True
+        if slug is not None and slug != pid:
+            store.pastes[slug] = store.pastes.pop(pid)
+            p["id"] = slug
+            if pid in store.db["runs"]:
+                store.db["runs"][slug] = store.db["runs"].pop(pid)
+            changed = True
+        if changed:
+            p["updated"] = now()
+            store.save()
+        return jsonify(full(p))
+
+
+@app.delete("/api/pastes/<pid>")
+def delete_paste(pid):
+    with store.lock:
+        store.get(pid)
+        del store.pastes[pid]
+        store.db["runs"].pop(pid, None)
+        store.save()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/pastes/<pid>/history")
+def purge_history(pid):
+    with store.lock:
+        p = store.get(pid)
+        p["history"] = []
+        store.save()
+        return jsonify(full(p))
+
+
+@app.get("/api/pastes/<pid>/runs")
+def api_runs(pid):
+    after = int_arg("after")
+    wait  = int_arg("wait", 0, API_MAX_WAIT)
+    with store.lock:
+        store.get(pid)
+        if after is not None and wait:
+            store.cond.wait_for(lambda: pid not in store.pastes or any(
+                r["id"] > after for r in store.runs(pid)), wait)
+        p = store.get(pid)
+        runs = store.runs(pid)
+        if after is not None:
+            runs = [r for r in runs if r["id"] > after]
+        return jsonify(runs=list(reversed(runs)), rev=p["rev"])
+
+
+@app.delete("/api/pastes/<pid>/runs")
+def api_clear_runs(pid):
+    with store.lock:
+        store.get(pid)
+        store.db["runs"].pop(pid, None)
+        store.save()
+    return jsonify(ok=True)
+
+
+@app.get("/api/pastes/<pid>/oneliners")
+def api_oneliners(pid):
+    with store.lock:
+        store.get(pid)
+    return jsonify(oneliners(pid, base_url()))
+
+
+# ── Solicitudes de acceso (solo lectura sin token) ───────────────────────────
+
+def _hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def find_access(secret: str | None) -> dict | None:
+    if not secret:
+        return None
+    h = _hash(secret)
+    for a in store.db["access"].values():
+        if hmac.compare_digest(a["hash"], h):
+            return a
+    return None
+
+
+def purge_access() -> bool:
+    """Quita las solicitudes pendientes o rechazadas caducadas. Devuelve si quitó alguna."""
+    limit = time.time() - ACCESS_TTL
+    acc = store.db["access"]
+    old = [k for k, a in acc.items() if a["status"] != "approved" and a["ts"] < limit]
+    for k in old:
+        del acc[k]
+    return bool(old)
+
+
+def access_changed() -> None:
+    store.access_ver += 1
+    store.save()                    # save() despierta a los long-poll
+
+
+def _access_mine(a: dict) -> dict:
+    return {"id": a["id"], "status": a["status"], "code": a["code"]}
+
+
+def _access_owner(a: dict) -> dict:
+    return {k: a.get(k) for k in ("id", "status", "code", "name", "ip", "ua",
+                                   "created", "decided", "last_seen")}
+
+
+@app.post("/api/access", access="public")
+def access_request():
+    """Pide acceso de solo lectura. Deja la cookie relay_view y devuelve {id, status, code}."""
+    data = json_body()                      # exige application/json: una web ajena no puede
+    name = (opt_str(data, "name", 40) or "").strip()
+    with store.lock:
+        a = find_access(request.cookies.get("relay_view"))
+        if a and a["status"] in ("pending", "approved"):
+            return json_response(_access_mine(a))
+        purge_access()
+        acc = store.db["access"]
+        pending = sorted((x for x in acc.values() if x["status"] == "pending"), key=lambda x: x["id"])
+        for x in pending[:max(0, len(pending) - MAX_PENDING + 1)]:
+            del acc[str(x["id"])]
+        store.db["access_seq"] = aid = store.db.get("access_seq", 0) + 1
+        secret = secrets.token_urlsafe(24)
+        a = acc[str(aid)] = {
+            "id": aid, "hash": _hash(secret), "status": "pending",
+            "code": "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(4)),
+            "name": name or None, "ip": request.remote_addr,
+            "ua": (request.headers.get("User-Agent") or "")[:120] or None,
+            "created": now(), "ts": time.time(), "decided": None, "last_seen": None,
+        }
+        access_changed()
+    print(f"🔔 Relay: solicitud de acceso #{aid} · código {a['code']} · {name or 'sin nombre'} · "
+          f"{a['ip']}  →  acéptala en la web o con: relay access ok {aid}", flush=True)
+    resp = json_response(_access_mine(a), 201)
+    resp.cookies.append(f"relay_view={secret}; Max-Age={COOKIE_AGE}; Path=/; HttpOnly; SameSite=Strict")
+    return resp
+
+
+@app.get("/api/access/me", access="public")
+def access_me():
+    """Estado de la solicitud propia (cookie). ?wait=N espera a que se decida."""
+    wait = int_arg("wait", 0, API_MAX_WAIT)
+    secret = request.cookies.get("relay_view")
+
+    def decided():
+        a = find_access(secret)
+        return a is None or a["status"] != "pending"
+
+    with store.lock:
+        if wait and not decided():
+            store.cond.wait_for(decided, wait)
+        a = find_access(secret)
+        return json_response(_access_mine(a) if a else {"status": "none"})
+
+
+@app.get("/api/access", access="write")
+def access_list():
+    """Solicitudes y accesos (para el dueño). ?v=V&wait=N espera a que algo cambie."""
+    v    = int_arg("v")
+    wait = int_arg("wait", 0, API_MAX_WAIT)
+    with store.lock:
+        if v is not None and wait:
+            store.cond.wait_for(lambda: store.access_ver != v, wait)
+        if purge_access():
+            access_changed()
+        items = sorted(store.db["access"].values(), key=lambda a: a["id"], reverse=True)
+        return json_response({"v": store.access_ver, "requests": [_access_owner(a) for a in items]})
+
+
+@app.post("/api/access/<aid>/<action>", access="write")
+def access_decide(aid, action):
+    if action not in ("approve", "deny"):
+        raise ApiError(404, "acción desconocida (approve o deny)")
+    with store.lock:
+        a = store.db["access"].get(aid)
+        if a is None:
+            raise ApiError(404, f"no existe la solicitud #{aid}")
+        a["status"] = "approved" if action == "approve" else "denied"
+        a["decided"] = now()
+        a["ts"] = time.time()
+        access_changed()
+        return json_response(_access_owner(a))
+
+
+@app.delete("/api/access/<aid>")
+def access_revoke(aid):
+    with store.lock:
+        if store.db["access"].pop(aid, None) is None:
+            raise ApiError(404, f"no existe la solicitud #{aid}")
+        access_changed()
+    return json_response({"ok": True})
+
+
+# ── API curl-friendly (/p/<slug>) ─────────────────────────────────────────────
+
+@app.get("/p")
+def curl_list():
+    """Lista los pastes, una línea por paste — ideal para terminal."""
+    with store.lock:
+        pastes = sorted(store.pastes.values(), key=lambda p: p["updated"], reverse=True)
+        rows = []
+        for p in pastes:
+            size = len(p["content"].encode())
+            runs = store.runs(p["id"])
+            last = "-" if not runs else ("?" if runs[-1]["exit"] is None else str(runs[-1]["exit"]))
+            rows.append(f"  {p['id']:<24} {p['lang']:<11} {p['rev']:<5} "
+                        f"{(f'{size}B' if size < 1024 else f'{size // 1024}KB'):<7} "
+                        f"{last:<5} {p['updated'][:16].replace('T', ' ')}")
+    if not rows:
+        return text("(sin pastes)\n")
+    header = f"  {'SLUG':<24} {'LANG':<11} {'REV':<5} {'SIZE':<7} {'EXIT':<5} UPDATED\n" + "─" * 72
+    return text(header + "\n" + "\n".join(rows) + "\n")
+
+
+@app.get("/p/<slug>")
+def curl_get(slug):
+    """Contenido crudo (?rev=N para una versión anterior)."""
+    check_slug(slug)
+    rev = int_arg("rev")
+    with store.lock:
+        p = store.get(slug)
+        content = p["content"] if rev is None else content_at_rev(p, rev)
+        cur = p["rev"]
+    if content is None:
+        raise ApiError(404, f"la revisión {rev} no está en el historial")
+    return text(content, X_Rev=rev or cur)
+
+
+@app.route("/p/<slug>", methods=("POST", "PUT"))
+def curl_put(slug):
+    """Upsert por slug. Body = contenido crudo. Cabeceras opcionales: X-Lang, X-Shell.
+
+    ?bump=1 crea una revisión nueva aunque el contenido no cambie, para que el modo
+    watch (y `relay run`) vuelvan a ejecutar el mismo comando.
+    """
+    check_slug(slug)
+    content = request.get_data(as_text=True)
+    if not content:
+        raise ApiError(400, "body vacío (¿usaste --data-binary @archivo?)")
+    check_size(content)
+    lang  = (request.headers.get("X-Lang") or "")[:20] or None
+    shell = check_shell(request.headers.get("X-Shell"))
+    with store.lock:
+        p = store.pastes.get(slug)
+        if p is None:
+            p = store.pastes[slug] = new_paste(slug, slug, lang or "plain", content, shell or "auto")
+        else:
+            if not set_content(p, content) and request.args.get("bump") in ("1", "true"):
+                p["rev"] += 1
+            p["lang"] = lang or p["lang"]
+            p["shell"] = shell or p["shell"]
+            p["updated"] = now()
+        store.save()
+        rev = p["rev"]
+        runs = store.runs(slug)
+        last_run = runs[-1]["id"] if runs else 0
+    return text(f"✓ guardado en /p/{slug}  (rev {rev}, {len(content.encode())}B)\n",
+                X_Rev=rev, X_Last_Run=last_run)
+
+
+@app.delete("/p/<slug>")
+def curl_delete(slug):
+    check_slug(slug)
+    with store.lock:
+        store.get(slug)
+        del store.pastes[slug]
+        store.db["runs"].pop(slug, None)
+        store.save()
+    return text(f"✓ '{slug}' eliminado\n")
+
+
+# ── Interfaz web ──────────────────────────────────────────────────────────────
+
+@app.get("/", access="public")
+def index():
+    k = request.args.get("k")
+    if k is not None:   # /?k=TOKEN → cookie y redirección (el token sale de la barra de direcciones)
+        resp = redirect("/")
+        if TOKEN and token_ok(k):
+            resp.cookies.append(f"relay_token={TOKEN}; Max-Age={COOKIE_AGE}; Path=/; "
+                                "HttpOnly; SameSite=Strict")
+        return resp
+    return _page()
+
+
+@app.get("/ver", access="public")
+def view_only():
+    """La misma web, siempre en solo lectura (para compartir sin dar el token)."""
+    return _page()
+
+
+def _page() -> Response:
+    with open(os.path.join(STATIC_DIR, "index.html"), "rb") as f:   # se lee cada vez: editable en caliente
+        page = f.read()
+    return Response(page, content_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": "no-cache"})
+
+
+# ── Arranque ──────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    ip = lan_ip()
+    q = f"/?k={TOKEN}" if TOKEN else "/"
+    print("\n🚀  Relay")
+    print(f"   local:   http://localhost:{PORT}{q}")
+    if ip:
+        print(f"   red:     http://{ip}:{PORT}{q}")
+    print(f"   ver:     http://{ip or 'localhost'}:{PORT}/ver   (solo lectura: con token o pidiendo acceso)")
+    if TOKEN:
+        print(f"   token:   {TOKEN}   (en {os.path.basename(TOKEN_FILE)}; bórralo para generar otro)")
+        print(f"   curl:    curl -H 'X-Token: {TOKEN}' http://{ip or 'localhost'}:{PORT}/p")
+    else:
+        print("   ⚠️  RELAY_NOAUTH=1: cualquiera en la red puede cambiar tus comandos")
+    print()
+    server = Server((HOST, PORT), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nRelay detenido.")
+    finally:
+        server.server_close()

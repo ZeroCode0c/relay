@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# relay — cliente de terminal (y para agentes) de Relay. Solo necesita bash + curl.
+#
+# Config:  RELAY_URL   (por defecto http://localhost:5000)
+#          RELAY_TOKEN (por defecto se lee de ../.relay-token junto a app.py)
+#
+#   relay serve                              arranca el servidor (python3 app.py)
+#   relay ls                                 lista los canales
+#   relay get  SLUG [REV]                    contenido (opcionalmente de una revisión)
+#   relay put  SLUG [ARCHIVO|-] [--shell S]  escribe el comando (stdin si no hay archivo)
+#   relay rm   SLUG                          borra el canal
+#   relay run  SLUG [ARCHIVO|-] [--shell S] [--timeout SEG]
+#                                         escribe + espera la salida de ESA versión;
+#                                         imprime la salida y sale con el exit remoto
+#   relay wait SLUG [--rev R] [--after ID] [--timeout SEG]
+#   relay out  SLUG                          última salida
+#   relay runs SLUG                          historial de ejecuciones
+#   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct]
+#   relay access                             solicitudes de acceso de solo lectura
+#   relay access ok|no|rm ID                 aceptar / rechazar / revocar una
+#
+# Códigos de salida: el exit remoto en run/wait; 124 = nadie ejecutó el oneliner a
+# tiempo; 2 = uso incorrecto; 3 = error HTTP/servidor.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+URL="${RELAY_URL:-http://localhost:5000}"
+URL="${URL%/}"
+TOKEN="${RELAY_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -r "$here/.relay-token" ]; then
+  TOKEN="$(tr -d '[:space:]' <"$here/.relay-token")"
+fi
+AUTH=()
+[ -n "$TOKEN" ] && AUTH=(-H "X-Token: $TOKEN")
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/relay.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+die()  { echo "relay: $*" >&2; exit 2; }
+slug_ok() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || die "slug inválido: '${1:-}'"; }
+
+# req METODO RUTA [args curl...] → cuerpo en $tmp/body, cabeceras en $tmp/hdr, código en $CODE
+req() {
+  local m="$1" path="$2"; shift 2
+  CODE="$(curl -sS -X "$m" "${AUTH[@]}" -D "$tmp/hdr" -o "$tmp/body" -w '%{http_code}' "$@" "$URL$path")" \
+    || { echo "relay: no se pudo conectar a $URL" >&2; exit 3; }
+}
+hdr() { tr -d '\r' <"$tmp/hdr" | sed -n "s/^$1: *//Ip" | tail -n 1; }
+ok_or_die() {
+  case "$CODE" in 2??) ;; *) { printf 'relay: HTTP %s: ' "$CODE"; cat "$tmp/body"; } >&2; exit 3 ;; esac
+}
+
+cmd_put() {   # SLUG [ARCHIVO|-] [--shell S]  → deja REV y LAST_RUN
+  local slug="$1" src="-" shell=""; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --shell) shell="${2:?}"; shift 2 ;;
+      --timeout) shift 2 ;;                       # lo consume cmd_run
+      *) src="$1"; shift ;;
+    esac
+  done
+  if [ "$src" = "-" ]; then cat >"$tmp/in"; else cp -- "$src" "$tmp/in"; fi
+  [ -s "$tmp/in" ] || die "comando vacío"
+  local extra=(-H 'Content-Type: text/plain; charset=utf-8')
+  [ -n "$shell" ] && extra+=(-H "X-Shell: $shell")
+  req POST "/p/$slug?bump=${BUMP:-0}" "${extra[@]}" --data-binary @"$tmp/in"
+  ok_or_die
+  REV="$(hdr X-Rev)"; LAST_RUN="$(hdr X-Last-Run)"
+}
+
+cmd_wait() {  # SLUG [--rev R] [--after ID] [--timeout SEG]
+  local slug="$1" rev="" after="" timeout=600; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rev) rev="${2:?}"; shift 2 ;;
+      --after) after="${2:?}"; shift 2 ;;
+      --timeout) timeout="${2:?}"; shift 2 ;;
+      *) die "opción desconocida: $1" ;;
+    esac
+  done
+  local q="" deadline=$((SECONDS + timeout)) left w
+  [ -n "$rev" ] && q+="&rev=$rev"
+  [ -n "$after" ] && q+="&after=$after"
+  while :; do
+    left=$((deadline - SECONDS))
+    if [ "$left" -le 0 ]; then
+      echo "relay: timeout (${timeout}s): nadie ejecutó el oneliner del canal '$slug'" >&2
+      exit 124
+    fi
+    w=$(( left < 290 ? left : 290 ))
+    req GET "/o/$slug?wait=$w$q" --max-time $((w + 30))
+    case "$CODE" in
+      200) break ;;
+      204) continue ;;
+      *) ok_or_die ;;
+    esac
+  done
+  cat "$tmp/body"
+  local ex; ex="$(hdr X-Exit)"
+  echo "── relay: run #$(hdr X-Run) · rev $(hdr X-Rev) · host $(hdr X-Host) · exit ${ex:-?}" >&2
+  [[ "$ex" =~ ^[0-9]+$ ]] && exit $(( ex > 255 ? 1 : ex ))
+  exit 0
+}
+
+# `serve` no necesita token ni servidor: lo arranca.
+if [ "${1:-}" = "serve" ]; then
+  shift
+  rm -rf "$tmp"
+  exec python3 "$here/app.py" "$@"
+fi
+
+[ $# -ge 1 ] || { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2; }
+sub="$1"; shift
+case "$sub" in
+  ls|list)
+    req GET /p; ok_or_die; cat "$tmp/body" ;;
+  get)
+    slug_ok "${1:-}"; req GET "/p/$1${2:+?rev=$2}"; ok_or_die; cat "$tmp/body" ;;
+  put)
+    slug_ok "${1:-}"; cmd_put "$@"; echo "rev $REV" ;;
+  rm|delete)
+    slug_ok "${1:-}"; req DELETE "/p/$1"; ok_or_die; cat "$tmp/body" ;;
+  run)
+    slug_ok "${1:-}"; slug="$1"
+    timeout=600; args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      [ "${args[$i]}" = "--timeout" ] && timeout="${args[$((i + 1))]:?}"
+    done
+    BUMP=1 cmd_put "$@"
+    echo "relay: canal '$slug' rev $REV listo — esperando a que alguien ejecute el oneliner (máx ${timeout}s)…" >&2
+    cmd_wait "$slug" --rev "$REV" --after "${LAST_RUN:-0}" --timeout "$timeout" ;;
+  wait)
+    slug_ok "${1:-}"; cmd_wait "$@" ;;
+  out|last)
+    slug_ok "${1:-}"; req GET "/o/$1"; ok_or_die; cat "$tmp/body"
+    echo "── relay: run #$(hdr X-Run) · rev $(hdr X-Rev) · host $(hdr X-Host) · exit $(hdr X-Exit)" >&2 ;;
+  runs)
+    slug_ok "${1:-}"; req GET "/o/$1/list"; ok_or_die; cat "$tmp/body" ;;
+  oneliner)
+    slug_ok "${1:-}"
+    shell="${2:-bash}" mode="${3:-interactive}"
+    req GET "/api/pastes/$1/oneliners"; ok_or_die
+    python3 -c 'import json,sys
+d=json.load(open(sys.argv[1])); v=d.get(sys.argv[2],{}).get(sys.argv[3])
+sys.exit("relay: combinación no disponible") if not v else print(v)' "$tmp/body" "$shell" "$mode" ;;
+  access)
+    act="${1:-ls}"
+    case "$act" in
+      ls|list)
+        req GET /api/access; ok_or_die
+        python3 -c 'import json,sys
+rs=json.load(open(sys.argv[1]))["requests"]
+if not rs: print("(sin solicitudes de acceso)"); sys.exit()
+print(f"{"#":<5} {"ESTADO":<10} {"CÓDIGO":<7} {"IP":<16} NOMBRE")
+for a in rs: print(f"{a["id"]:<5} {a["status"]:<10} {a["code"]:<7} {a["ip"] or "":<16} {a["name"] or ""}")' "$tmp/body" ;;
+      ok|approve|no|deny|rm|revoke)
+        [[ "${2:-}" =~ ^[0-9]+$ ]] || die "uso: relay access $act ID"
+        case "$act" in
+          ok|approve) req POST "/api/access/$2/approve"; msg="aceptada: ya puede ver (solo lectura)" ;;
+          no|deny)    req POST "/api/access/$2/deny";    msg="rechazada" ;;
+          *)          req DELETE "/api/access/$2";       msg="revocada" ;;
+        esac
+        ok_or_die; echo "✓ solicitud #$2 $msg" ;;
+      *) die "uso: relay access [ls | ok ID | no ID | rm ID]" ;;
+    esac ;;
+  -h|--help|help)
+    sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) die "subcomando desconocido: $sub (usa relay help)" ;;
+esac

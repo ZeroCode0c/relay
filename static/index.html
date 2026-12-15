@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Relay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&family=Fraunces:opsz,wght@9..144,300;9..144,700&display=swap" rel="stylesheet"/>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none !important}
+
+:root{
+  --bg:       #0e0e0e;
+  --panel:    #151515;
+  --card:     #1a1a1a;
+  --border:   #2a2a2a;
+  --hover:    #202020;
+  --accent:   #c8f060;
+  --accent-d: rgba(200,240,96,.10);
+  --blue:     #60c8f0;
+  --blue-d:   rgba(96,200,240,.12);
+  --red:      #f06060;
+  --red-d:    rgba(240,96,96,.12);
+  --green:    #5fd97a;
+  --green-d:  rgba(95,217,122,.12);
+  --amber:    #f0b860;
+  --muted:    #5a5a5a;
+  --text:     #e6e6e6;
+  --dim:      #8a8a8a;
+  --mono:     'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+  --sans:     'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --serif:    'Fraunces', Georgia, 'Times New Roman', serif;
+}
+
+html,body,#root{height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:13px}
+button,input,select,textarea{font:inherit;color:inherit}
+code,pre,.mono{font-family:var(--mono)}
+
+/* ── Layout ── */
+.app{display:grid;grid-template-rows:52px minmax(0,1fr);grid-template-columns:272px minmax(0,1fr);height:100vh;grid-template-areas:"topbar topbar" "sidebar main"}
+
+/* ── Topbar ── */
+.topbar{grid-area:topbar;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--border);background:var(--panel)}
+.logo{font-family:var(--serif);font-size:21px;font-weight:700;letter-spacing:-.5px;color:var(--accent);white-space:nowrap}
+.logo span{color:var(--text);font-weight:300}
+.tagline{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar-gap{flex:1}
+
+.btn{border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text);
+  font-size:12px;font-weight:600;padding:6px 12px;cursor:pointer;transition:all .15s;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:var(--hover);border-color:var(--muted)}
+.btn:disabled{cursor:default;opacity:.45}
+.btn:disabled:hover{background:transparent;border-color:var(--border)}
+.btn-accent{background:var(--accent);border-color:var(--accent);color:#0d0d0d}
+.btn-accent:hover{opacity:.88;background:var(--accent);border-color:var(--accent)}
+.btn-accent:disabled:hover{background:var(--accent);border-color:var(--accent)}
+.btn-danger:hover{border-color:var(--red);color:var(--red)}
+.btn-sm{padding:3px 9px;font-size:11px}
+.btn-lg{padding:10px 18px;font-size:13px}
+
+/* ── Sidebar ── */
+.sidebar{grid-area:sidebar;min-width:0;border-right:1px solid var(--border);overflow-y:auto;background:var(--panel);display:flex;flex-direction:column}
+.side-head{padding:14px 14px 8px;display:flex;flex-direction:column;gap:8px}
+.side-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.side-title h2{font-size:13px;font-weight:600}
+.side-title small{font-size:11px;color:var(--dim)}
+.side-help{font-size:11px;color:var(--dim);line-height:1.45}
+.search{position:relative}
+.search input{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;padding:6px 10px 6px 28px;outline:none;transition:border-color .15s}
+.search input:focus{border-color:var(--blue)}
+.search-icon{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--dim);font-size:14px;pointer-events:none}
+.section-label{font-size:10px;font-weight:600;letter-spacing:1.8px;color:var(--dim);padding:14px 14px 6px;text-transform:uppercase}
+.paste-item{padding:9px 14px;cursor:pointer;border-left:3px solid transparent;transition:background .1s,border-color .1s;display:flex;gap:10px;align-items:flex-start}
+.paste-item:hover{background:var(--hover)}
+.paste-item.active{background:var(--accent-d);border-left-color:var(--accent)}
+.pi-body{min-width:0;flex:1}
+.pi-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:2px}
+.pi-meta{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pi-meta.ok{color:var(--green)}
+.pi-meta.bad{color:var(--red)}
+.pi-meta.new{color:var(--accent)}
+.status-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0;margin-top:5px;background:var(--muted)}
+.status-dot.ok{background:var(--green)}
+.status-dot.bad{background:var(--red)}
+.status-dot.new{background:transparent;border:2px dashed var(--accent)}
+.empty-sidebar{padding:16px 14px;font-size:12px;color:var(--dim);line-height:1.6}
+.legend{display:flex;gap:12px;flex-wrap:wrap;padding:8px 14px;font-size:10px;color:var(--dim)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend .status-dot{margin:0;width:7px;height:7px}
+.sidebar-foot{margin-top:auto;border-top:1px solid var(--border);padding-bottom:10px}
+.foot-help{font-size:11px;color:var(--dim);padding:0 14px 4px;line-height:1.45}
+.lan-url{padding:3px 14px;font-size:11px;font-family:var(--mono);color:var(--dim);cursor:pointer;overflow-wrap:anywhere}
+.lan-url:hover{color:var(--blue)}
+.lan-url b{font-family:var(--sans);font-weight:500;color:var(--muted);margin-right:4px}
+.access-box{border-top:1px solid var(--border);padding-bottom:10px}
+.access-item{padding:5px 14px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
+.access-item.pending{background:var(--hover)}
+
+/* Solo lectura */
+.ro #btn-new,.ro #btn-del,.ro #btn-save,.ro .w-only{display:none !important}
+.ro .slug-chip{cursor:default}
+.ro .slug-chip:hover{color:var(--dim);border-color:var(--border)}
+.ro-badge{font-size:11px;padding:4px 9px;border:1px solid var(--amber);border-radius:6px;color:var(--amber);white-space:nowrap}
+
+/* ── Main ── */
+.main{grid-area:main;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.channel{flex:1;display:flex;flex-direction:column;min-height:0}
+
+.ch-head{display:flex;align-items:center;gap:10px;padding:12px 20px 10px;background:var(--panel);flex-wrap:wrap}
+.ch-kicker{font-size:10px;font-weight:600;letter-spacing:1.8px;color:var(--dim);text-transform:uppercase;width:100%}
+.title-input{flex:1;min-width:160px;background:transparent;border:none;border-bottom:1px solid transparent;
+  font-family:var(--serif);font-size:20px;font-weight:700;outline:none;padding:2px 0;transition:border-color .2s}
+.title-input:hover{border-bottom-color:var(--border)}
+.title-input:focus{border-bottom-color:var(--accent)}
+.title-input::placeholder{color:var(--muted)}
+.slug-chip{background:transparent;border:1px dashed var(--border);border-radius:6px;color:var(--dim);font-family:var(--mono);font-size:11px;
+  padding:4px 8px;cursor:pointer;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:all .15s}
+.slug-chip:hover{color:var(--blue);border-color:var(--blue)}
+
+/* Tabs (pasos) */
+.tabs{display:flex;gap:2px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
+.tab{background:none;border:none;border-bottom:2px solid transparent;padding:10px 12px 9px;cursor:pointer;
+  font-size:13px;font-weight:500;color:var(--dim);display:inline-flex;align-items:center;gap:8px;white-space:nowrap;transition:color .15s,border-color .15s}
+.tab:hover:not(:disabled){color:var(--text)}
+.tab.on{color:var(--text);border-bottom-color:var(--accent)}
+.tab:disabled{opacity:.4;cursor:not-allowed}
+.tab .step{width:20px;height:20px;border-radius:50%;border:1px solid var(--muted);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
+.tab.on .step{background:var(--accent);border-color:var(--accent);color:#0d0d0d}
+.tab .badge{background:var(--accent);color:#0d0d0d;border-radius:9px;font-size:10px;font-weight:700;padding:1px 6px}
+.tab-sep{flex:1}
+.tab.secondary{font-size:12px}
+
+.pane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.pane-scroll{flex:1;min-height:0;overflow-y:auto;padding:20px}
+.pane-inner{max-width:820px;display:flex;flex-direction:column;gap:22px}
+
+/* Paso 1: editor */
+.edit-hint{display:flex;align-items:center;gap:10px;padding:8px 20px;font-size:12px;color:var(--dim);border-bottom:1px solid var(--border);flex-wrap:wrap}
+.edit-hint .grow{flex:1;min-width:120px}
+select.lang-select{background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--blue);font-family:var(--mono);font-size:11px;padding:4px 6px;outline:none;cursor:pointer}
+.editor-wrap{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:120px}
+textarea.code{flex:1;min-height:0;background:transparent;border:none;font-family:var(--mono);font-size:13px;
+  line-height:1.7;outline:none;padding:16px 20px;resize:none;tab-size:4;overflow-y:auto}
+textarea.code::placeholder{color:var(--muted)}
+.edit-foot{display:flex;align-items:center;gap:10px;padding:8px 20px;border-top:1px solid var(--border);background:var(--panel);flex-wrap:wrap;flex-shrink:0}
+.statusbar{display:flex;gap:14px;font-size:11px;color:var(--dim);flex:1;flex-wrap:wrap;min-width:0}
+.statusbar b{color:var(--text);font-weight:500}
+.statusbar .unsaved{color:var(--accent);font-weight:600}
+.statusbar .saved{color:var(--green)}
+
+/* Paso 2: ejecutar */
+.q{display:flex;flex-direction:column;gap:10px}
+.q-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:10px}
+.q-num{width:22px;height:22px;border-radius:50%;background:var(--card);border:1px solid var(--border);font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.q-sub{font-size:12px;color:var(--dim);margin-left:32px;margin-top:-6px;line-height:1.5}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-left:32px}
+.choice{text-align:left;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px;cursor:pointer;
+  display:flex;flex-direction:column;gap:3px;transition:border-color .15s,background .15s;position:relative}
+.choice:hover:not(:disabled){border-color:var(--muted)}
+.choice.on{border-color:var(--blue);background:var(--blue-d)}
+.choice:disabled{opacity:.4;cursor:not-allowed}
+.choice b{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-right:22px}
+.choice small{font-size:11px;color:var(--dim);line-height:1.4;padding-right:4px}
+.choice .radio{position:absolute;top:11px;right:11px;width:14px;height:14px;border-radius:50%;border:2px solid var(--muted)}
+.choice.on .radio{border-color:var(--blue);box-shadow:inset 0 0 0 3px var(--card);background:var(--blue)}
+.tag{font-size:10px;font-weight:600;border-radius:4px;padding:1px 5px;background:var(--green-d);color:var(--green)}
+.tag.warn{background:var(--red-d);color:var(--red)}
+.summary{margin-left:32px;font-size:12px;line-height:1.55;padding:10px 12px;border-radius:8px;background:var(--card);border-left:3px solid var(--blue)}
+.summary.danger{border-left-color:var(--red);background:var(--red-d)}
+.oneliner{margin-left:32px;display:flex;flex-direction:column;gap:8px}
+.code-box{background:#080808;border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-family:var(--mono);font-size:12px;line-height:1.55;
+  white-space:pre-wrap;word-break:break-all;max-height:140px;overflow:auto;color:var(--accent)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hint{font-size:12px;color:var(--dim);line-height:1.5}
+.warn{font-size:12px;color:var(--amber);line-height:1.5;padding:8px 12px;border-radius:8px;background:rgba(240,184,96,.08);border:1px solid rgba(240,184,96,.25)}
+.waiting{margin-left:32px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);padding:10px 12px;border:1px dashed var(--border);border-radius:8px;flex-wrap:wrap}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--blue);animation:pulse 1.6s ease-in-out infinite;flex-shrink:0}
+@keyframes pulse{0%,100%{opacity:.25}50%{opacity:1}}
+
+/* Paso 3: salidas */
+.runs-head{display:flex;align-items:center;gap:10px}
+.runs-head h3{font-size:14px;font-weight:600;flex:1}
+.run-item{border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:hidden}
+.run-item.latest{border-color:var(--muted)}
+.run-line{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:12px;cursor:pointer;transition:background .1s;flex-wrap:wrap}
+.run-line:hover{background:var(--hover)}
+.run-host{font-weight:600}
+.run-meta{color:var(--dim);flex:1;min-width:0;overflow-wrap:anywhere}
+.run-when{color:var(--dim);font-size:11px;white-space:nowrap}
+.exit{border-radius:5px;padding:2px 8px;font-size:11px;font-weight:600;flex-shrink:0;white-space:nowrap}
+.exit-ok{background:var(--green-d);color:var(--green)}
+.exit-bad{background:var(--red-d);color:var(--red)}
+.exit-unk{background:rgba(255,255,255,.06);color:var(--dim)}
+.run-detail{border-top:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.run-out{font-family:var(--mono);font-size:12px;line-height:1.5;white-space:pre;overflow:auto;max-height:420px;background:#080808;border-radius:6px;padding:10px 12px}
+.chev{color:var(--dim);width:10px}
+
+/* Historial */
+.hist-entry{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.hist-entry .grow{flex:1;min-width:0;color:var(--dim)}
+.hist-entry.is-current{border-color:var(--blue)}
+.hist-entry.is-current .grow{color:var(--text)}
+.hist-list{display:flex;flex-direction:column;gap:6px}
+
+/* Vacío / bienvenida */
+.empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;color:var(--dim);text-align:center;overflow-y:auto}
+.empty-state h1{font-family:var(--serif);font-size:26px;color:var(--text);font-weight:700}
+.empty-state p{font-size:13px;max-width:520px;line-height:1.6}
+.how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:720px;width:100%}
+.how div{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 14px;text-align:left;display:flex;flex-direction:column;gap:6px}
+.how .n{font-family:var(--serif);font-size:22px;color:var(--accent);font-weight:700}
+.how b{color:var(--text);font-size:13px}
+.how small{font-size:12px;line-height:1.5}
+
+/* Login */
+.login-wrap{height:100%;display:flex;align-items:center;justify-content:center;padding:16px}
+.login-card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:28px 24px;display:flex;flex-direction:column;gap:14px}
+.login-msg{font-size:12px;color:var(--dim);line-height:1.6}
+.login-card input{background:var(--bg);border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:12px;padding:9px 10px;outline:none;transition:border-color .15s}
+.login-card input:focus{border-color:var(--blue)}
+.login-card .btn{padding:9px 12px;justify-content:center}
+.login-card form{display:flex;flex-direction:column;gap:8px}
+.login-sep{text-align:center;font-size:12px;color:var(--dim)}
+.access-code{font-family:var(--mono);font-size:30px;letter-spacing:6px;text-align:center;color:var(--blue)}
+
+/* Toast */
+.toast{position:fixed;bottom:20px;right:20px;background:var(--accent);color:#0d0d0d;font-size:12px;font-weight:600;
+  padding:10px 16px;border-radius:8px;max-width:calc(100vw - 32px);opacity:0;transform:translateY(6px);
+  transition:opacity .2s,transform .2s;pointer-events:none;z-index:9999}
+.toast.show{opacity:1;transform:translateY(0)}
+.toast.err{background:var(--red);color:#fff}
+
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+
+@media (max-width:760px){
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"topbar" "sidebar" "main"}
+  .topbar{padding:8px 16px;min-height:52px;flex-wrap:wrap}
+  .tagline{display:none}
+  .sidebar{border-right:none;border-bottom:1px solid var(--border);max-height:28vh}
+  .side-help,.legend,.sidebar-foot .foot-help{display:none}
+  .ch-head,.edit-hint,.edit-foot{padding-left:16px;padding-right:16px}
+  .tabs{padding:0 8px}
+  .tab{padding:9px 8px;font-size:12px}
+  .pane-scroll{padding:16px}
+  textarea.code{padding:12px 16px}
+  .choices,.q-sub,.summary,.oneliner,.waiting{margin-left:0}
+  .choices{grid-template-columns:minmax(0,1fr)}
+  .title-input{flex:1 1 100%;min-width:0;font-size:18px}
+  .q-title{font-size:13px}
+  .how{grid-template-columns:minmax(0,1fr)}
+  .toast{left:16px;right:16px;bottom:16px}
+}
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="app">
+    <header class="topbar">
+      <div class="logo">re<span>lay</span></div>
+      <div class="tagline">Ejecuta comandos en otras PCs de tu red y mira el resultado aquí</div>
+      <div class="topbar-gap"></div>
+      <button class="btn btn-accent" id="btn-new">＋ Nuevo canal</button>
+    </header>
+
+    <aside class="sidebar">
+      <div class="side-head">
+        <div class="side-title"><h2>Canales</h2><small id="list-count"></small></div>
+        <div class="side-help">Un canal guarda un comando. Ábrelo para editarlo, ejecutarlo en otra PC y ver lo que respondió.</div>
+        <div class="search"><span class="search-icon">⌕</span><input id="search" placeholder="Buscar canal…" autocomplete="off"/></div>
+      </div>
+      <div id="list"></div>
+      <div class="legend" id="legend">
+        <span><i class="status-dot ok"></i>salió bien</span>
+        <span><i class="status-dot bad"></i>falló</span>
+        <span><i class="status-dot"></i>sin ejecutar</span>
+      </div>
+      <div class="sidebar-foot" id="lan" hidden></div>
+      <div class="access-box" id="access" hidden></div>
+    </aside>
+
+    <main class="main">
+      <div class="empty-state" id="empty">
+        <p id="empty-msg">Cargando…</p>
+      </div>
+
+      <div class="channel" id="editor" hidden>
+        <div class="ch-head">
+          <div class="ch-kicker" id="ch-kicker">Canal</div>
+          <input class="title-input" id="title" placeholder="Ponle un nombre (p. ej. «Espacio en disco del portátil»)" maxlength="80"/>
+          <button class="slug-chip" id="slug" title="Nombre del canal en las direcciones (URLs) — clic para cambiarlo"></button>
+          <button class="btn btn-danger btn-sm" id="btn-del">Eliminar</button>
+        </div>
+
+        <nav class="tabs" id="tabs" role="tablist"></nav>
+
+        <!-- Paso 1: comando -->
+        <section class="pane" id="pane-cmd">
+          <div class="edit-hint">
+            <span class="grow" id="cmd-hint">Escribe aquí el comando o script que quieres ejecutar en la otra PC.</span>
+            <label class="row" style="gap:6px">Lenguaje <select class="lang-select" id="lang" title="Solo para colorear y sugerir la shell"></select></label>
+            <button class="btn btn-sm" id="btn-copy" title="Copiar el comando al portapapeles">Copiar texto</button>
+          </div>
+          <div class="editor-wrap">
+            <textarea class="code" id="code" placeholder="Por ejemplo:&#10;df -h&#10;uname -a" spellcheck="false"></textarea>
+          </div>
+          <div class="edit-foot">
+            <div class="statusbar" id="status"></div>
+            <button class="btn btn-accent" id="btn-save" disabled>Guardado</button>
+            <button class="btn" id="btn-next">Siguiente: ejecutar en otra PC →</button>
+          </div>
+        </section>
+
+        <!-- Paso 2: ejecutar -->
+        <section class="pane" id="pane-run" hidden>
+          <div class="pane-scroll"><div class="pane-inner" id="run-ctl"></div></div>
+        </section>
+
+        <!-- Paso 3: salidas -->
+        <section class="pane" id="pane-out" hidden>
+          <div class="pane-scroll"><div class="pane-inner" id="run-list"></div></div>
+        </section>
+
+        <!-- Historial -->
+        <section class="pane" id="pane-hist" hidden>
+          <div class="pane-scroll"><div class="pane-inner" id="hist"></div></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+
+// ── Constants ────────────────────────────────────────────────────────────────
+const LANGS = ['plain','python','javascript','typescript','html','css','bash','powershell','batch','sql','json','yaml','markdown','rust','go','java','c','php','ruby'];
+const SHELLS = ['bash','powershell','cmd'];
+const SHELL_INFO = {
+  bash:       {icon:'🐧', os:'Linux / macOS', name:'bash', help:'También WSL y Git Bash'},
+  powershell: {icon:'🪟', os:'Windows', name:'PowerShell', help:'Windows 10/11 (recomendado)'},
+  cmd:        {icon:'🪟', os:'Windows clásico', name:'cmd', help:'Símbolo del sistema'},
+};
+const MODES = ['interactive', 'direct', 'watch', 'watch_direct'];
+const isWatch = k => k === 'watch' || k === 'watch_direct';
+const isDirect = k => k === 'direct' || k === 'watch_direct';
+const modeOf = (watch, direct) => watch ? (direct ? 'watch_direct' : 'watch') : (direct ? 'direct' : 'interactive');
+const SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const DISCARD_MSG = 'Hay cambios sin guardar. ¿Descartar?';
+
+// ── Small helpers ────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const enc = encodeURIComponent;
+
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v){ try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+
+const fmtDate = iso => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleDateString('es',{day:'2-digit',month:'short'})+' '+d.toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
+};
+const fmtSize = str => {
+  const b = new TextEncoder().encode(str || '').length;
+  return b < 1024 ? b+'B' : (b/1024).toFixed(1)+'KB';
+};
+const fmtDur = s => {
+  const n = Number(s);
+  return n < 10 ? n.toFixed(2)+' s' : n.toFixed(1)+' s';
+};
+
+// Build DOM safely: strings always become text nodes.
+function h(tag, props, ...kids){
+  const el = document.createElement(tag);
+  if (props) for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, String(v));
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+const sleep = (ms, signal) => new Promise(res => {
+  const t = setTimeout(res, ms);
+  if (signal) signal.addEventListener('abort', () => { clearTimeout(t); res(); }, {once:true});
+});
+
+// ── Toast ────────────────────────────────────────────────────────────────────
+let toastTimer = 0;
+function toast(msg, err = false){
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.toggle('err', !!err);
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), err ? 3500 : 2200);
+}
+
+// ── API ──────────────────────────────────────────────────────────────────────
+class ApiError extends Error {
+  constructor(status, msg){ super(msg); this.status = status; }
+}
+const STATUS_MSG = {400:'Petición inválida', 404:'No encontrado', 409:'Conflicto: ya existe', 413:'Demasiado grande'};
+
+async function api(path, {method = 'GET', body, signal} = {}){
+  const opt = {method, signal, credentials:'same-origin', cache:'no-store', headers:{}};
+  if (body !== undefined) {
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opt);
+  let data = null;
+  try { data = await res.json(); } catch { /* non-JSON body */ }
+  if (res.status === 401) {
+    showLogin();
+    throw new ApiError(401, 'Token requerido');
+  }
+  if (!res.ok) {
+    const msg = (data && data.error) || STATUS_MSG[res.status] || ('Error ' + res.status);
+    throw new ApiError(res.status, msg);
+  }
+  return data;
+}
+const pasteUrl = (id, rest = '') => '/api/pastes/' + enc(id) + rest;
+
+function errMsg(e){
+  if (e instanceof ApiError) return e.message;
+  return 'Error de red — ¿servidor caído?';
+}
+function fail(e, prefix){
+  if (!e || e.name === 'AbortError' || e.status === 401) return;
+  toast(prefix ? prefix + ': ' + errMsg(e) : errMsg(e), true);
+}
+
+// ── Clipboard (works on insecure http LAN origins too) ───────────────────────
+function legacyCopy(s){
+  const prev = document.activeElement;
+  const sel = prev && typeof prev.selectionStart === 'number' ? [prev.selectionStart, prev.selectionEnd] : null;
+  const ta = document.createElement('textarea');
+  ta.value = s;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, s.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  if (prev && typeof prev.focus === 'function') {
+    try { prev.focus({preventScroll:true}); if (sel) prev.setSelectionRange(sel[0], sel[1]); } catch { /* ignore */ }
+  }
+  return ok;
+}
+async function copyText(s){
+  s = s == null ? '' : String(s);
+  let ok = false;
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(s); ok = true; } catch { ok = false; }
+  }
+  if (!ok) ok = legacyCopy(s);
+  if (ok) toast('Copiado ✓');
+  else toast('No se pudo copiar — selecciona el texto y copia manualmente', true);
+  return ok;
+}
+
+// ── Shell guessing ───────────────────────────────────────────────────────────
+function guessShell(lang, content){
+  if (lang === 'bash') return 'bash';
+  if (lang === 'powershell') return 'powershell';
+  if (lang === 'batch') return 'cmd';
+  const c = (content || '').slice(0, 20000);
+  if (/^#!.*\b(?:bash|sh|zsh|dash|ksh)\b/.test(c)) return 'bash';
+  if (/^\s*\$[A-Za-z_][\w:]*\s*=/m.test(c) ||
+      /\b(?:Get|Set|New|Remove|Write|Invoke|Start|Stop|Test|Out|Select|Where|ForEach|Import|Export|Add|Copy|Move)-[A-Z][A-Za-z]+/.test(c))
+    return 'powershell';
+  if (/^\s*@?echo\s+off\b/im.test(c) || /%[A-Za-z_]\w*%/.test(c) || /^\s*set\s+\/[pa]\s/im.test(c))
+    return 'cmd';
+  return /Windows/i.test(navigator.userAgent) ? 'powershell' : 'bash';
+}
+
+
+const fmtAgo = iso => {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 45) return 'hace un momento';
+  if (s < 3600) return 'hace ' + Math.round(s / 60) + ' min';
+  if (s < 86400) return 'hace ' + Math.round(s / 3600) + ' h';
+  if (s < 7 * 86400) return 'hace ' + Math.round(s / 86400) + ' d';
+  return fmtDate(iso);
+};
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+
+// ── State ────────────────────────────────────────────────────────────────────
+const emptyDraft = () => ({title:'', lang:'plain', content:'', shell:'auto'});
+const storedMode = store.get('relay.mode', 'interactive');
+const TABS = ['cmd', 'run', 'out', 'hist'];
+
+const state = {
+  config: null,
+  pastes: [],            // summaries, sorted by updated desc
+  activeId: null,        // id of the selected saved paste
+  isNew: false,          // local unsaved draft active
+  sel: 0,                // bumps on every selection change (stale-response guard)
+  draft: emptyDraft(),
+  dirty: false,
+  draftVer: 0,           // bumps on every edit
+  saving: false,
+  search: '',
+  full: null,            // full paste (with history) of the active one
+  tab: 'cmd',            // pestaña activa: cmd | run | out | hist
+  unread: 0,             // salidas nuevas que llegaron con otra pestaña abierta
+  oneliners: null,
+  onelinersErr: null,
+  runs: [],              // newest first
+  runsLoaded: false,
+  lastRunId: null,
+  openRuns: new Set(),
+  mode: MODES.includes(storedMode) ? storedMode : 'interactive',
+  loggedOut: false,
+  access: [],            // solicitudes de acceso (panel del dueño)
+  accessLoop: null,
+  accessWait: null,
+  readOnly: false,       // /ver, o sin token: se puede mirar y copiar oneliners, no editar
+};
+
+const ts = p => p.updated || p.created || '';
+function sortPastes(){ state.pastes.sort((a, b) => ts(b).localeCompare(ts(a))); }
+function findPaste(id){ return state.pastes.find(p => p.id === id) || null; }
+function active(){ return state.activeId ? findPaste(state.activeId) : null; }
+
+function summaryOf(p){
+  const s = Object.assign({}, p);
+  if (Array.isArray(s.history)) s.history_count = s.history.length;
+  delete s.history;
+  delete s.runs;
+  return s;
+}
+// Insert or replace a paste summary (oldId lets a slug rename replace in place).
+function upsert(p, oldId = p.id){
+  const i = state.pastes.findIndex(x => x.id === oldId);
+  if (i >= 0) state.pastes[i] = Object.assign({}, state.pastes[i], summaryOf(p));
+  else state.pastes.unshift(summaryOf(p));
+  sortPastes();
+}
+
+function effectiveShell(){
+  const s = state.draft.shell;
+  if (s && s !== 'auto' && SHELLS.includes(s)) return {shell:s, guessed:false};
+  return {shell:guessShell(state.draft.lang, state.draft.content), guessed:true};
+}
+function histCount(){
+  if (state.full && Array.isArray(state.full.history)) return state.full.history.length;
+  const p = active();
+  return (p && p.history_count) || 0;
+}
+
+// ── Render scheduling (batch per animation frame) ────────────────────────────
+const pending = new Set();
+let rafId = 0;
+function schedule(...fns){
+  fns.forEach(f => pending.add(f));
+  if (!rafId) rafId = requestAnimationFrame(() => {
+    rafId = 0;
+    const fs = [...pending];
+    pending.clear();
+    fs.forEach(f => f());
+  });
+}
+
+// ── Render: sidebar ──────────────────────────────────────────────────────────
+function lastRunText(lr){
+  if (!lr) return {cls:'', text:'Sin ejecutar todavía'};
+  const ok = lr.exit === 0;
+  return {
+    cls: ok ? 'ok' : 'bad',
+    text: (ok ? '✓ Bien' : '✗ Falló' + (lr.exit != null ? ' (código ' + lr.exit + ')' : '')) +
+          ' en ' + (lr.host || '?') + ' · ' + fmtAgo(lr.at),
+  };
+}
+
+function renderSidebar(){
+  if (state.loggedOut) return;
+  const q = state.search.trim().toLowerCase();
+  const list = q
+    ? state.pastes.filter(p => [p.title, p.content, p.id].some(s => String(s || '').toLowerCase().includes(q)))
+    : state.pastes;
+
+  const items = [];
+  if (state.isNew) {
+    items.push(h('div', {class:'paste-item active', onclick:() => $('title').focus()},
+      h('i', {class:'status-dot new'}),
+      h('div', {class:'pi-body'},
+        h('div', {class:'pi-title'}, state.draft.title || 'Canal nuevo'),
+        h('div', {class:'pi-meta new'}, 'Sin guardar'))));
+  }
+  for (const p of list) {
+    const lr = lastRunText(p.last_run);
+    items.push(h('div', {
+        class: 'paste-item' + (!state.isNew && p.id === state.activeId ? ' active' : ''),
+        onclick: () => selectPaste(p.id),
+        title: p.last_run ? 'Última ejecución: ' + fmtDate(p.last_run.at) : 'Nadie lo ha ejecutado todavía',
+      },
+      h('i', {class:'status-dot ' + lr.cls}),
+      h('div', {class:'pi-body'},
+        h('div', {class:'pi-title'}, p.title || p.id || 'Sin nombre'),
+        h('div', {class:'pi-meta ' + lr.cls}, lr.text))));
+  }
+  if (!list.length && !state.isNew) {
+    items.push(h('div', {class:'empty-sidebar'}, q ? 'Ningún canal coincide con «' + state.search.trim() + '».'
+      : (state.readOnly ? 'Todavía no hay canales.' : 'Aún no hay canales. Pulsa «＋ Nuevo canal» arriba.')));
+  }
+  $('list-count').textContent = plural(list.length, 'canal', 'canales');
+  $('legend').hidden = !state.pastes.length;
+  $('list').replaceChildren(...items);
+}
+
+function renderLan(){
+  const urls = (state.config && Array.isArray(state.config.lan_urls)) ? state.config.lan_urls : [];
+  const box = $('lan');
+  box.hidden = !urls.length;
+  box.replaceChildren(
+    h('div', {class:'section-label'}, 'Abrir Relay desde otro equipo'),
+    h('div', {class:'foot-help'}, 'Clic para copiar la dirección.'),
+    ...urls.map(u => h('div', {class:'lan-url', title:'Copiar — acceso completo (pide el token)', onclick:() => copyText(u)},
+      h('b', null, 'web'), u)),
+    ...urls.map(u => h('div', {class:'lan-url', title:'Copiar — solo lectura (pide acceso o el token)',
+                               onclick:() => copyText(u + '/ver')}, h('b', null, 'ver'), u + '/ver')));
+}
+
+// ── Render: bienvenida / editor ──────────────────────────────────────────────
+function renderMain(){
+  const has = state.isNew || !!state.activeId;
+  $('empty').hidden = has;
+  $('editor').hidden = !has;
+}
+
+function renderWelcome(msg){
+  const box = $('empty');
+  if (msg) { box.replaceChildren(h('p', null, msg)); return; }
+  box.replaceChildren(
+    h('h1', null, state.pastes.length ? 'Elige un canal' : 'Bienvenido a Relay'),
+    h('p', null, 'Relay ejecuta comandos en otras computadoras de tu red sin instalar nada en ellas. Así funciona:'),
+    h('div', {class:'how'},
+      h('div', null, h('span', {class:'n'}, '1'), h('b', null, 'Escribe el comando'),
+        h('small', null, 'Crea un canal y escribe lo que quieres ejecutar, por ejemplo «df -h».')),
+      h('div', null, h('span', {class:'n'}, '2'), h('b', null, 'Pégalo en la otra PC'),
+        h('small', null, 'Relay te da una línea para copiar. Pégala en una terminal de la otra computadora.')),
+      h('div', null, h('span', {class:'n'}, '3'), h('b', null, 'Mira el resultado aquí'),
+        h('small', null, 'Lo que imprima el comando vuelve solo a esta página, en la pestaña Salidas.'))),
+    state.readOnly
+      ? (state.pastes.length ? h('p', null, 'Elige un canal de la lista de la izquierda.') : null)
+      : h('button', {class:'btn btn-accent btn-lg', onclick:newPaste}, state.pastes.length ? '＋ Nuevo canal' : '＋ Crear mi primer canal'));
+}
+
+// Only on selection changes: pushes draft into inputs (never on keystrokes).
+function loadDraftIntoEditor(){
+  const d = state.draft;
+  const sel = $('lang');
+  if (![...sel.options].some(o => o.value === d.lang)) sel.append(h('option', {value:d.lang}, d.lang));
+  $('title').value = d.title;
+  sel.value = d.lang;
+  const code = $('code');
+  code.value = d.content;
+  code.scrollTop = 0;
+  code.setSelectionRange(0, 0);
+}
+
+function renderToolbar(){
+  $('ch-kicker').textContent = state.isNew ? 'Canal nuevo (sin guardar)' : (state.readOnly ? 'Canal · solo lectura' : 'Canal');
+  const slug = $('slug');
+  slug.hidden = state.isNew || !state.activeId;
+  slug.textContent = '🔗 /' + (state.activeId || '');
+
+  $('btn-del').textContent = state.isNew ? 'Descartar' : 'Eliminar canal';
+
+  const sb = $('btn-save');
+  sb.disabled = !state.dirty || state.saving;
+  sb.textContent = state.saving ? 'Guardando…' : state.isNew ? 'Guardar canal (Ctrl+S)' : (state.dirty ? 'Guardar (Ctrl+S)' : '✓ Guardado');
+  $('btn-next').hidden = state.isNew;
+  $('cmd-hint').textContent = state.readOnly
+    ? 'Este es el comando que ejecutan los oneliners de este canal.'
+    : 'Escribe aquí el comando o script que quieres ejecutar en la otra PC.';
+  renderTabs();
+}
+
+function tabDef(){
+  const n = state.runs.length;
+  const hc = histCount();
+  return [
+    {key:'cmd',  step:'1', label:'Comando'},
+    {key:'run',  step:'2', label:'Ejecutar en otra PC', disabled: state.isNew, why:'Guarda el canal primero'},
+    {key:'out',  step:'3', label: state.isNew ? 'Salidas' : 'Salidas (' + (state.runsLoaded ? n : '…') + ')', disabled: state.isNew, why:'Guarda el canal primero', badge: state.unread},
+    {key:'hist', label:'Versiones anteriores (' + hc + ')', disabled: state.isNew || hc === 0, secondary:true,
+     why: state.isNew ? 'Guarda el canal primero' : 'Aparecen cuando guardas cambios'},
+  ];
+}
+
+function renderTabs(){
+  if (state.loggedOut) return;
+  if (state.isNew && state.tab !== 'cmd') state.tab = 'cmd';
+  const defs = tabDef();
+  const cur = defs.find(d => d.key === state.tab);
+  if (!cur || cur.disabled) state.tab = 'cmd';
+  const kids = [];
+  for (const d of defs) {
+    if (d.secondary) kids.push(h('span', {class:'tab-sep'}));
+    kids.push(h('button', {
+        class: 'tab' + (d.key === state.tab ? ' on' : '') + (d.secondary ? ' secondary' : ''),
+        role: 'tab', 'aria-selected': d.key === state.tab ? 'true' : 'false',
+        disabled: !!d.disabled, title: d.disabled ? d.why : null,
+        onclick: () => setTab(d.key),
+      },
+      d.step ? h('span', {class:'step'}, d.step) : h('span', null, '🕘'),
+      d.label,
+      d.badge ? h('span', {class:'badge', title:'Salidas nuevas'}, '+' + d.badge) : null));
+  }
+  $('tabs').replaceChildren(...kids);
+  for (const t of TABS) $('pane-' + t).hidden = t !== state.tab;
+}
+
+function setTab(t){
+  if (!TABS.includes(t)) return;
+  state.tab = t;
+  if (t === 'out') state.unread = 0;
+  if (t === 'hist' && !state.full && state.activeId) loadFull(state.activeId);
+  renderTabs();
+  if (t === 'cmd' && !state.readOnly) $('code').focus({preventScroll:true});
+}
+
+function renderStatus(){
+  const c = state.draft.content;
+  const p = active();
+  const kv = (k, v) => h('span', null, k + ' ', h('b', null, v));
+  $('status').replaceChildren(...[
+    state.dirty ? h('span', {class:'unsaved'}, '● Cambios sin guardar')
+      : (!state.isNew && p ? h('span', {class:'saved', title:fmtDate(p.updated)}, '✓ Guardado ' + fmtAgo(p.updated)) : null),
+    kv('líneas', c.split('\n').length),
+    kv('tamaño', fmtSize(c)),
+  ].filter(Boolean));
+}
+
+function renderHist(){
+  const box = $('hist');
+  if (state.isNew) { box.replaceChildren(); return; }
+  const hist = (state.full && state.full.history) || null;
+  const rows = [
+    h('div', {class:'runs-head'},
+      h('h3', null, 'Versiones anteriores'),
+      h('button', {class:'btn btn-danger btn-sm w-only', onclick:purgeHistory,
+        title:'Útil si guardaste una contraseña o un secreto'}, 'Borrar todas')),
+    h('div', {class:'hint'}, 'Cada vez que guardas, la versión anterior queda aquí (las últimas 20). ' +
+      (state.readOnly ? '' : '«Recuperar» la copia al editor; después guarda para usarla.')),
+  ];
+  const list = [h('div', {class:'hist-entry is-current'}, h('span', {class:'grow'}, '● Versión actual'),
+    active() ? h('span', {class:'hint'}, fmtDate(active().updated)) : null)];
+  if (!hist) list.push(h('div', {class:'hint'}, 'Cargando…'));
+  else [...hist].reverse().forEach(v => list.push(
+    h('div', {class:'hist-entry'},
+      h('span', {class:'grow'}, fmtDate(v.saved_at) + ' · ' + fmtSize(v.content) + (v.rev != null ? ' · versión ' + v.rev : '')),
+      h('button', {class:'btn btn-sm', onclick:() => previewVersion(v)}, 'Ver'),
+      h('button', {class:'btn btn-sm w-only', onclick:() => restoreVersion(v.content)}, 'Recuperar'))));
+  rows.push(h('div', {class:'hist-list'}, list));
+  box.replaceChildren(...rows);
+}
+
+function previewVersion(v){
+  const box = $('hist');
+  const prev = box.querySelector('.hist-preview');
+  if (prev) prev.remove();
+  box.append(h('div', {class:'hist-preview q'},
+    h('div', {class:'q-title'}, 'Versión del ' + fmtDate(v.saved_at)),
+    h('pre', {class:'run-out'}, v.content || '(vacía)')));
+  box.lastChild.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+
+// ── Render: paso 2 (ejecutar en otra PC) ─────────────────────────────────────
+function choice(on, disabled, title, sub, onclick, tag){
+  return h('button', {class:'choice' + (on ? ' on' : ''), disabled, onclick, 'aria-pressed': on ? 'true' : 'false'},
+    h('span', {class:'radio'}),
+    h('b', null, title, tag || null),
+    sub ? h('small', null, sub) : null);
+}
+
+let lastCtlKey = '';
+function renderRunCtl(force = false){
+  if (state.loggedOut) return;
+  const {shell, guessed} = effectiveShell();
+  const cmdBlocked = shell === 'cmd' && isWatch(state.mode);
+  const mode = cmdBlocked ? 'interactive' : state.mode;
+  const ol = state.oneliners && state.oneliners[shell] ? state.oneliners[shell][mode] : null;
+  const lastAt = state.runs.length ? state.runs[0].id : null;
+  const key = JSON.stringify([shell, guessed, state.mode, state.dirty, state.isNew, state.activeId, ol,
+    state.onelinersErr, !!state.oneliners, lastAt, state.runsLoaded]);
+  if (!force && key === lastCtlKey) return;
+  lastCtlKey = key;
+  if (state.isNew) { $('run-ctl').replaceChildren(); return; }
+
+  const watch = isWatch(mode), direct = isDirect(mode);
+  const out = [];
+
+  // Pregunta 1: sistema de la otra PC
+  out.push(h('div', {class:'q'},
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '1'), '¿Qué sistema tiene la otra PC?'),
+    h('div', {class:'choices'}, SHELLS.map(s => {
+      const i = SHELL_INFO[s];
+      return choice(s === shell, false, i.icon + ' ' + i.os, i.name + ' · ' + i.help, () => setShell(s),
+        (s === shell && guessed) ? h('span', {class:'tag', title:'Deducido del contenido; elige uno para fijarlo'}, 'sugerido') : null);
+    }))));
+
+  // Pregunta 2: cuántas veces
+  out.push(h('div', {class:'q'},
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '2'), '¿Cuántas veces se ejecuta?'),
+    h('div', {class:'choices'},
+      choice(!watch, false, 'Una sola vez', 'Ejecuta la versión guardada y termina.', () => setMode(modeOf(false, direct))),
+      choice(watch, shell === 'cmd', 'Cada vez que guardes',
+        shell === 'cmd' ? 'No disponible en cmd — elige PowerShell.' : 'La terminal se queda esperando: cada versión nueva que guardes se ejecuta allí. Ctrl+C para parar.',
+        () => setMode(modeOf(true, direct)))),
+    cmdBlocked ? h('div', {class:'q-sub'}, 'cmd no puede quedarse esperando; se usa «una sola vez».') : null));
+
+  // Pregunta 3: confirmar
+  out.push(h('div', {class:'q'},
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '3'), '¿Preguntar antes de ejecutar?'),
+    h('div', {class:'choices'},
+      choice(!direct, false, 'Sí, preguntar', 'La otra PC muestra el comando y espera a que pulses «s».', () => setMode(modeOf(watch, false)),
+        h('span', {class:'tag'}, 'recomendado')),
+      choice(direct, false, 'No, ejecutar directo', 'Se ejecuta sin mostrar nada antes. Solo en PCs tuyas.', () => setMode(modeOf(watch, true))))));
+
+  // Resumen en lenguaje natural
+  const os = SHELL_INFO[shell].os + ' (' + SHELL_INFO[shell].name + ')';
+  const sentence = watch
+    ? 'En la PC con ' + os + ', la terminal se quedará esperando. Cada vez que guardes una versión nueva de este canal, ' +
+      (direct ? 'se ejecutará al instante, sin preguntar.' : 'te la mostrará y preguntará antes de ejecutarla.') + ' Para parar: Ctrl+C.'
+    : 'En la PC con ' + os + ' se ejecutará una vez la versión guardada' +
+      (direct ? ', sin preguntar.' : ', después de que confirmes con «s».') +
+      ' Para volver a ejecutar, repite la línea (↑ + Enter).';
+  out.push(h('div', {class:'summary' + (watch && direct ? ' danger' : '')},
+    watch && direct ? h('b', null, '⚠ Cuidado: ') : null, sentence,
+    watch && direct ? ' Cualquiera que pueda editar este canal ejecutará código en esa PC mientras esté abierta.' : null));
+
+  // La línea para pegar
+  const box = h('div', {class:'q'},
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '4'), 'Copia esta línea y pégala en una terminal de la otra PC'));
+  const inner = h('div', {class:'oneliner'});
+  if (state.dirty) inner.append(h('div', {class:'warn'}, 'Tienes cambios sin guardar: la otra PC ejecuta la versión guardada. Guarda primero (Ctrl+S).'));
+  if (state.onelinersErr) {
+    inner.append(h('div', {class:'hint'}, 'No se pudo cargar la línea: ' + state.onelinersErr + ' ',
+      h('button', {class:'btn btn-sm', onclick:() => loadOneliners(state.activeId)}, 'Reintentar')));
+  } else if (!state.oneliners) {
+    inner.append(h('div', {class:'hint'}, 'Cargando…'));
+  } else if (!ol) {
+    inner.append(h('div', {class:'hint'}, 'No disponible para esta combinación.'));
+  } else {
+    const where = shell === 'bash' ? 'una terminal (bash/zsh)' : shell === 'powershell' ? 'PowerShell' : 'el Símbolo del sistema (cmd)';
+    inner.append(
+      h('pre', {class:'code-box', title:'Clic para copiar', onclick:() => copyText(ol)}, ol),
+      h('div', {class:'row'},
+        h('button', {class:'btn btn-accent', onclick:() => copyText(ol)}, '📋 Copiar oneliner'),
+        h('span', {class:'hint'}, 'Ábrelo en ' + where + ' de la otra PC, pega y pulsa Enter. No necesita contraseña ni instalar nada.')));
+  }
+  box.append(inner);
+  out.push(box);
+
+  // Qué pasa después
+  const last = state.runs[0];
+  out.push(h('div', {class:'q'},
+    h('div', {class:'q-title'}, h('span', {class:'q-num'}, '5'), 'Mira el resultado'),
+    h('div', {class:'waiting'},
+      last ? h('span', null, 'Última salida: ', exitBadge(last.exit), ' de ', h('b', null, last.host || '?'), ' · ' + fmtAgo(last.at))
+           : [h('span', {class:'pulse'}), h('span', null, 'Esperando a que la otra PC lo ejecute… la salida aparecerá sola.')],
+      h('span', {class:'tab-sep'}),
+      h('button', {class:'btn btn-sm', onclick:() => setTab('out')}, 'Ver salidas →'))));
+
+  $('run-ctl').replaceChildren(...out);
+}
+
+function exitBadge(exit){
+  if (exit == null) return h('span', {class:'exit exit-unk', title:'Código de salida desconocido'}, '? desconocido');
+  return exit === 0
+    ? h('span', {class:'exit exit-ok', title:'exit 0'}, '✓ Bien')
+    : h('span', {class:'exit exit-bad', title:'exit ' + exit}, '✗ Error · código ' + exit);
+}
+
+// ── Render: paso 3 (salidas) ─────────────────────────────────────────────────
+function renderRuns(){
+  if (state.loggedOut) return;
+  renderTabs();
+  schedule(renderRunCtl);
+  const box = $('run-list');
+  if (state.isNew || !state.activeId) { box.replaceChildren(); return; }
+
+  const rows = [h('div', {class:'runs-head'},
+    h('h3', null, 'Salidas' + (state.runsLoaded ? ' (' + state.runs.length + ')' : '')),
+    state.runs.length ? h('button', {class:'btn btn-danger btn-sm w-only', onclick:clearRuns}, 'Limpiar salidas') : null)];
+  rows.push(h('div', {class:'hint'}, 'Lo que imprimió el comando en cada PC donde se ejecutó. Las nuevas llegan solas; se guardan las últimas 10.'));
+  if (!state.runsLoaded) rows.push(h('div', {class:'hint'}, 'Cargando salidas…'));
+  else if (!state.runs.length) rows.push(h('div', {class:'waiting', style:'margin-left:0'},
+    h('span', {class:'pulse'}), h('span', null, 'Todavía no hay salidas. Ejecuta el canal en otra PC y aparecerán aquí.'),
+    h('span', {class:'tab-sep'}),
+    h('button', {class:'btn btn-sm', onclick:() => setTab('run')}, '← Cómo ejecutarlo')));
+
+  state.runs.forEach((r, i) => {
+    const key = String(r.id);
+    const open = state.openRuns.has(key);
+    const meta = [
+      r.user ? 'usuario ' + r.user : null, r.shell,
+      r.rev != null ? 'versión ' + r.rev : null,
+      r.duration != null ? 'tardó ' + fmtDur(r.duration) : null,
+    ].filter(x => x != null && x !== '').join(' · ');
+    rows.push(h('div', {class:'run-item' + (i === 0 ? ' latest' : '')},
+      h('div', {class:'run-line', onclick:() => toggleRun(key), title: open ? 'Ocultar' : 'Mostrar la salida'},
+        h('span', {class:'chev'}, open ? '▾' : '▸'),
+        exitBadge(r.exit),
+        h('span', {class:'run-host'}, r.host || '?'),
+        h('span', {class:'run-meta'}, meta),
+        h('span', {class:'run-when', title:fmtDate(r.at)}, fmtAgo(r.at))),
+      open ? h('div', {class:'run-detail'},
+        r.truncated ? h('div', {class:'hint'}, '(recortada — se guardan los últimos 256 KB)') : null,
+        h('pre', {class:'run-out'}, r.output || '(no imprimió nada)'),
+        h('div', {class:'row'},
+          h('button', {class:'btn btn-sm', onclick:() => copyText(r.output || '')}, 'Copiar salida'))) : null));
+  });
+  box.replaceChildren(...rows);
+}
+
+function renderAll(){
+  if (state.loggedOut) return;
+  renderMain();
+  if (!state.isNew && !state.activeId) renderWelcome();
+  renderSidebar();
+  renderToolbar();
+  renderStatus();
+  renderHist();
+  renderRunCtl(true);
+  renderRuns();
+}
+
+// ── Solo lectura ─────────────────────────────────────────────────────────────
+function denyRO(){
+  if (!state.readOnly) return false;
+  toast('Solo lectura — entra con el token para editar', true);
+  return true;
+}
+
+function applyReadOnly(){
+  document.body.classList.toggle('ro', state.readOnly);
+  if (!state.readOnly) return;
+  $('title').readOnly = true;
+  $('code').readOnly = true;
+  $('lang').disabled = true;
+  $('slug').title = '';
+  const onVer = isVer();
+  $('btn-new').after(
+    h('span', {class:'ro-badge', title:'Puedes ver los canales, copiar oneliners y ver las salidas, pero no editar'}, '👁 Solo lectura'),
+    onVer ? h('a', {class:'btn', href:'/'}, 'Editar')
+          : h('button', {class:'btn', onclick:showLogin}, 'Entrar con token'));
+}
+
+// ── Draft edits ──────────────────────────────────────────────────────────────
+function markDirty(){
+  if (state.readOnly) return;
+  state.draftVer++;
+  if (!state.dirty) { state.dirty = true; renderToolbar(); }
+  schedule(renderStatus, renderRunCtl);
+  if (state.isNew) schedule(renderSidebar);
+}
+
+function confirmDiscard(){
+  return !state.dirty || confirm(DISCARD_MSG);
+}
+
+function resetActiveData(){
+  stopPoll();
+  state.full = null;
+  state.oneliners = null;
+  state.onelinersErr = null;
+  state.runs = [];
+  state.runsLoaded = false;
+  state.lastRunId = null;
+  state.unread = 0;
+  state.openRuns.clear();
+}
+
+// ── Actions ──────────────────────────────────────────────────────────────────
+function selectPaste(id, skipConfirm = false){
+  if (!state.isNew && id === state.activeId) return;
+  if (!skipConfirm && !confirmDiscard()) return;
+  const p = findPaste(id);
+  if (!p) return;
+  resetActiveData();
+  state.sel++;
+  state.isNew = false;
+  state.activeId = id;
+  state.draft = {title:p.title || '', lang:p.lang || 'plain', content:p.content || '', shell:p.shell || 'auto'};
+  state.dirty = false;
+  state.draftVer++;
+  if (state.tab === 'hist') state.tab = 'cmd';
+  loadDraftIntoEditor();
+  renderAll();
+  loadFull(id);
+  loadOneliners(id);
+  startPoll(id);
+}
+
+function selectFirst(){
+  if (state.pastes.length) { selectPaste(state.pastes[0].id, true); return; }
+  resetActiveData();
+  state.sel++;
+  state.isNew = false;
+  state.activeId = null;
+  state.draft = emptyDraft();
+  state.dirty = false;
+  state.draftVer++;
+  renderAll();
+}
+
+function newPaste(){
+  if (denyRO()) return;
+  if (state.isNew) { $('title').focus(); return; }
+  if (!confirmDiscard()) return;
+  resetActiveData();
+  state.sel++;
+  state.isNew = true;
+  state.activeId = null;
+  state.draft = emptyDraft();
+  state.dirty = false;
+  state.draftVer++;
+  state.tab = 'cmd';
+  loadDraftIntoEditor();
+  renderAll();
+  $('title').focus();
+}
+
+async function loadFull(id){
+  try {
+    const p = await api(pasteUrl(id));
+    if (state.activeId !== id || state.isNew) return;
+    state.full = p;
+    renderToolbar();
+    renderHist();
+  } catch (e) {
+    if (state.activeId === id && e.status === 404) toast('Este canal ya no existe', true);
+  }
+}
+
+async function loadOneliners(id){
+  if (!id) return;
+  state.oneliners = null;
+  state.onelinersErr = null;
+  renderRunCtl();
+  try {
+    const o = await api(pasteUrl(id, '/oneliners'));
+    if (state.activeId !== id) return;
+    state.oneliners = o;
+  } catch (e) {
+    if (state.activeId !== id || e.status === 401) return;
+    state.onelinersErr = errMsg(e);
+  }
+  renderRunCtl();
+}
+
+async function save(){
+  if (state.readOnly) return;
+  if (!state.dirty || state.saving) return;
+  if (!state.isNew && !state.activeId) return;
+  state.saving = true;
+  renderToolbar();
+  const ver = state.draftVer;
+  const sel = state.sel;
+  const d = Object.assign({}, state.draft);
+  let created = false;
+  try {
+    if (state.isNew) {
+      const p = await api('/api/pastes', {method:'POST', body:{title:d.title, lang:d.lang, content:d.content, shell:d.shell || 'auto'}});
+      upsert(p);
+      if (state.sel === sel) {
+        // Promote the draft to a saved paste, keep the editor as-is.
+        state.isNew = false;
+        state.activeId = p.id;
+        state.full = p;
+        if (state.draftVer === ver) state.dirty = false;
+        created = true;
+        loadOneliners(p.id);
+        startPoll(p.id);
+      }
+    } else {
+      const id = state.activeId;
+      const p = await api(pasteUrl(id), {method:'PUT', body:{title:d.title, lang:d.lang, content:d.content}});
+      upsert(p, id);
+      if (state.sel === sel) {
+        state.full = p;
+        if (state.draftVer === ver) state.dirty = false;
+      }
+    }
+    toast(created ? 'Canal creado ✓ — ahora elige cómo ejecutarlo' : 'Guardado ✓');
+  } catch (e) {
+    fail(e, 'No se pudo guardar');
+  } finally {
+    state.saving = false;
+    if (created) state.tab = 'run';
+    renderAll();
+  }
+}
+
+async function deletePaste(){
+  if (denyRO()) return;
+  if (state.isNew) {
+    if (!confirmDiscard()) return;
+    state.isNew = false;
+    state.dirty = false;
+    selectFirst();
+    return;
+  }
+  const id = state.activeId;
+  if (!id || !confirm('¿Eliminar el canal «' + (state.draft.title || id) + '» con sus salidas? Los oneliners que ya pegaste dejarán de funcionar.')) return;
+  try {
+    await api(pasteUrl(id), {method:'DELETE'});
+    state.pastes = state.pastes.filter(p => p.id !== id);
+    if (state.activeId === id) {
+      state.dirty = false;
+      state.activeId = null;
+      selectFirst();
+    } else renderSidebar();
+    toast('Canal eliminado');
+  } catch (e) { fail(e, 'No se pudo eliminar'); }
+}
+
+function restoreVersion(content){
+  if (denyRO()) return;
+  state.draft.content = content || '';
+  $('code').value = state.draft.content;
+  markDirty();
+  setTab('cmd');
+  toast('Versión recuperada en el editor — guarda para usarla');
+}
+
+async function purgeHistory(){
+  if (denyRO()) return;
+  const id = state.activeId;
+  if (!id || !confirm('¿Borrar todas las versiones anteriores? (útil si guardaste una contraseña o un secreto)')) return;
+  try {
+    const p = await api(pasteUrl(id, '/history'), {method:'DELETE'});
+    upsert(p, id);
+    if (state.activeId === id) { state.full = p; if (state.tab === 'hist') state.tab = 'cmd'; }
+    toast('Versiones anteriores borradas');
+    renderSidebar(); renderToolbar(); renderStatus(); renderHist();
+  } catch (e) { fail(e, 'No se pudo borrar'); }
+}
+
+async function renameSlug(){
+  if (denyRO()) return;
+  const id = state.activeId;
+  if (!id || state.isNew) return;
+  const v = prompt('Nombre del canal en las URLs (letras, números, - _).\nOjo: los oneliners que ya pegaste dejarán de funcionar.', id);
+  if (v == null) return;
+  const slug = v.trim();
+  if (!slug || slug === id) return;
+  if (!SLUG_RE.test(slug)) { toast('Nombre inválido: solo letras, números, - y _ (máx. 80)', true); return; }
+  try {
+    const p = await api(pasteUrl(id), {method:'PUT', body:{slug}});
+    upsert(p, id);
+    if (state.activeId === id) {
+      state.activeId = p.id;
+      state.full = p;
+      loadOneliners(p.id);
+      startPoll(p.id);
+    }
+    renderSidebar(); renderToolbar(); renderStatus();
+    toast('Ahora el canal se llama /' + p.id);
+  } catch (e) {
+    if (e.status === 409) toast((e.message && e.message !== STATUS_MSG[409]) ? e.message : 'Ese nombre ya está en uso', true);
+    else fail(e, 'No se pudo cambiar el nombre');
+  }
+}
+
+async function setShell(sh){
+  if (state.draft.shell === sh) return;
+  const prev = state.draft.shell;
+  state.draft.shell = sh;
+  renderRunCtl();
+  if (state.isNew || state.readOnly) return; // sent on create / solo lectura: elección local
+  const id = state.activeId;
+  try {
+    const p = await api(pasteUrl(id), {method:'PUT', body:{shell:sh}});
+    upsert(p, id);
+    if (state.activeId === id) state.full = Object.assign({}, state.full || {}, p);
+    renderSidebar();
+  } catch (e) {
+    if (state.activeId === id && state.draft.shell === sh) { state.draft.shell = prev; renderRunCtl(); }
+    fail(e, 'No se pudo guardar el sistema');
+  }
+}
+
+function setMode(m){
+  state.mode = m;
+  store.set('relay.mode', m);
+  renderRunCtl();
+}
+
+function toggleRun(key){
+  if (state.openRuns.has(key)) state.openRuns.delete(key);
+  else state.openRuns.add(key);
+  renderRuns();
+}
+
+async function clearRuns(){
+  if (denyRO()) return;
+  const id = state.activeId;
+  if (!id || !confirm('¿Borrar todas las salidas de este canal?')) return;
+  try {
+    await api(pasteUrl(id, '/runs'), {method:'DELETE'});
+    if (state.activeId === id) { state.runs = []; state.openRuns.clear(); }
+    const p = findPaste(id);
+    if (p) { p.last_run = null; p.runs_count = 0; }
+    renderSidebar(); renderRuns();
+    toast('Salidas borradas');
+  } catch (e) { fail(e, 'No se pudieron borrar las salidas'); }
+}
+
+// ── Live runs (long-poll) ────────────────────────────────────────────────────
+let poll = null; // {ctl, id}
+
+function stopPoll(){
+  if (poll) { poll.ctl.abort(); poll = null; }
+}
+function startPoll(id){
+  stopPoll();
+  const ctl = new AbortController();
+  poll = {ctl, id};
+  runLoop(id, ctl.signal);
+}
+
+async function runLoop(id, signal){
+  const base = pasteUrl(id, '/runs');
+  let first = true;
+  while (!signal.aborted) {
+    const t0 = Date.now();
+    try {
+      let url = base;
+      if (!first) {
+        const qs = [];
+        if (state.lastRunId != null) qs.push('after=' + enc(state.lastRunId));
+        qs.push('wait=25');
+        url += '?' + qs.join('&');
+      }
+      const data = await api(url, {signal});
+      if (signal.aborted || state.activeId !== id) return;
+      const runs = (data && Array.isArray(data.runs)) ? data.runs : [];
+      if (first) {
+        first = false;
+        state.runs = runs;
+        state.runsLoaded = true;
+        if (runs.length) { state.lastRunId = runs[0].id; state.openRuns.add(String(runs[0].id)); }
+        renderRuns();
+      } else if (runs.length) {
+        onNewRuns(id, runs);
+      } else if (Date.now() - t0 < 1500) {
+        // Server answered instantly with nothing: avoid a busy loop.
+        await sleep(2000, signal);
+      }
+    } catch (e) {
+      if (signal.aborted || (e && e.name === 'AbortError')) return;
+      if (e && (e.status === 401 || e.status === 404)) return;
+      await sleep(3000, signal);
+    }
+  }
+}
+
+function onNewRuns(id, runs){
+  const known = new Set(state.runs.map(r => String(r.id)));
+  const fresh = runs.filter(r => !known.has(String(r.id)));
+  state.lastRunId = runs[0].id;
+  if (!fresh.length) return;
+  state.runs = fresh.concat(state.runs);
+  const n = fresh[0];
+  state.openRuns.add(String(n.id));
+  const p = findPaste(id);
+  if (p) {
+    p.last_run = {id:n.id, exit:n.exit, host:n.host, at:n.at};
+    p.runs_count = (p.runs_count || 0) + fresh.length;
+  }
+  // Si estabas esperando en «Ejecutar», salta a las salidas; si no, marca la pestaña.
+  if (state.tab === 'run') state.tab = 'out';
+  else if (state.tab !== 'out') state.unread += fresh.length;
+  toast('Nueva salida de ' + (n.host || '?') + (n.exit === 0 ? ' ✓' : ' (código ' + (n.exit == null ? '?' : n.exit) + ')'), n.exit != null && n.exit !== 0);
+  renderSidebar();
+  renderRuns();
+}
+
+// ── Acceso (401): token o solicitud de acceso aprobada ────────────────────────
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+const isVer = () => location.pathname.replace(/\/+$/, '') === '/ver';
+
+function showLogin(){
+  if (state.loggedOut) return;
+  state.loggedOut = true;
+  stopPoll();
+  stopAccessPoll();
+  accessScreen();
+}
+
+function loginCard(...kids){
+  $('root').replaceChildren(h('div', {class:'login-wrap'},
+    h('div', {class:'login-card'}, h('div', {class:'logo'}, 're', h('span', null, 'lay')), ...kids)));
+}
+
+async function accessScreen(msg){
+  let me = {status:'none'};
+  try {
+    const r = await fetch('/api/access/me', {cache:'no-store', credentials:'same-origin'});
+    me = await r.json();
+  } catch { /* sin red: se muestra el formulario */ }
+  if (me.status === 'pending') return waitingScreen(me);
+  drawAccess(me.status === 'denied' ? 'Tu solicitud de acceso fue rechazada.' : msg);
+}
+
+function drawAccess(msg){
+  state.accessWait = null;
+  const tok = h('input', {type:'password', placeholder:'Token', autocomplete:'current-password'});
+  const name = h('input', {placeholder:'Tu nombre o equipo (opcional)', maxlength:'40'});
+  const reqBtn = h('button', {class:'btn', type:'submit'}, 'Solicitar acceso de solo lectura');
+  loginCard(
+    msg ? h('p', {class:'login-msg', style:'color:var(--red)'}, msg) : null,
+    h('form', {onsubmit: e => {
+        e.preventDefault();
+        const v = tok.value.trim();
+        if (!v) { tok.focus(); return; }
+        state.dirty = false;
+        location.href = '/?k=' + encodeURIComponent(v);
+      }},
+      h('p', {class:'login-msg'}, 'Con el token (se muestra en la consola del servidor): acceso completo'),
+      tok,
+      h('button', {class:'btn btn-accent', type:'submit'}, 'Entrar')),
+    h('div', {class:'login-sep'}, '— o —'),
+    h('form', {onsubmit: async e => {
+        e.preventDefault();
+        reqBtn.disabled = true;
+        try {
+          const r = await fetch('/api/access', {method:'POST', credentials:'same-origin', cache:'no-store',
+            headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: name.value.trim()})});
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+          if (d.status === 'approved') { location.reload(); return; }
+          waitingScreen(d);
+        } catch (err) {
+          reqBtn.disabled = false;
+          toast('No se pudo enviar la solicitud: ' + err.message, true);
+        }
+      }},
+      h('p', {class:'login-msg'}, 'Sin token: pide acceso y el dueño del servidor lo aprueba. Podrás ver los canales, las salidas y copiar oneliners.'),
+      name,
+      reqBtn));
+  tok.focus();
+}
+
+async function waitingScreen(d){
+  const mine = state.accessWait = {};
+  loginCard(
+    h('p', {class:'login-msg'}, 'Solicitud #' + d.id + ' enviada. Esperando a que el dueño del servidor la acepte…'),
+    h('div', {class:'access-code'}, d.code),
+    h('p', {class:'login-msg'}, 'Comprueba con el dueño que ve este mismo código.'),
+    h('button', {class:'btn', onclick:() => drawAccess()}, 'Usar el token en su lugar'));
+  while (state.accessWait === mine) {
+    let me;
+    try {
+      const r = await fetch('/api/access/me?wait=25', {cache:'no-store', credentials:'same-origin'});
+      me = await r.json();
+    } catch { await sleepMs(3000); continue; }
+    if (state.accessWait !== mine) return;
+    if (me.status === 'approved') { location.reload(); return; }
+    if (me.status === 'denied') return drawAccess('Tu solicitud de acceso fue rechazada.');
+    if (me.status !== 'pending') return drawAccess('La solicitud caducó o fue retirada; puedes pedir acceso de nuevo.');
+  }
+}
+
+// ── Panel de accesos (solo el dueño, con token) ──────────────────────────────
+async function accessLoop(){
+  const mine = state.accessLoop = {};
+  let v = null;
+  const seen = new Set();
+  while (state.accessLoop === mine) {
+    try {
+      const d = await api('/api/access' + (v == null ? '' : '?v=' + v + '&wait=25'));
+      if (state.accessLoop !== mine) return;
+      v = d.v;
+      state.access = d.requests || [];
+      for (const a of state.access) {
+        if (a.status === 'pending' && !seen.has(a.id))
+          toast('Solicitud de acceso #' + a.id + ' (' + a.code + ')' + (a.name ? ' de ' + a.name : '') + ' — revísala en la barra lateral');
+        seen.add(a.id);
+      }
+      renderAccessPanel();
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) return;
+      await sleepMs(5000);
+    }
+  }
+}
+function stopAccessPoll(){ state.accessLoop = null; }
+
+function renderAccessPanel(){
+  const box = $('access');
+  const list = state.access || [];
+  const pend = list.filter(a => a.status === 'pending');
+  const ok = list.filter(a => a.status === 'approved');
+  box.hidden = !pend.length && !ok.length;
+  const who = a => [a.name, a.ip].filter(Boolean).join(' · ') || '?';
+  box.replaceChildren(
+    h('div', {class:'section-label'}, 'Accesos de solo lectura'),
+    ...pend.map(a => h('div', {class:'access-item pending', title: a.ua || ''},
+      h('span', null, h('b', null, a.code), ' #' + a.id + ' · ' + who(a)),
+      h('span', null,
+        h('button', {class:'btn btn-sm btn-accent', onclick:() => decideAccess(a.id, 'approve')}, 'Aceptar'), ' ',
+        h('button', {class:'btn btn-sm btn-danger', onclick:() => decideAccess(a.id, 'deny')}, 'Rechazar')))),
+    ...ok.map(a => h('div', {class:'access-item', title: (a.ua || '') + (a.last_seen ? ' · visto ' + fmtDate(a.last_seen) : '')},
+      h('span', null, '✓ #' + a.id + ' · ' + who(a)),
+      h('button', {class:'btn btn-sm', onclick:() => revokeAccess(a)}, 'Revocar'))));
+}
+
+async function decideAccess(id, action){
+  try { await api('/api/access/' + id + '/' + action, {method:'POST'}); }
+  catch (e) { fail(e, 'No se pudo decidir la solicitud'); }
+}
+
+async function revokeAccess(a){
+  if (!confirm('¿Revocar el acceso de solo lectura #' + a.id + ' (' + (a.name || a.ip) + ')?')) return;
+  try { await api('/api/access/' + a.id, {method:'DELETE'}); toast('Acceso revocado'); }
+  catch (e) { fail(e, 'No se pudo revocar'); }
+}
+
+// ── Wiring ───────────────────────────────────────────────────────────────────
+function bindEvents(){
+  $('lang').replaceChildren(...LANGS.map(l => h('option', {value:l}, l)));
+
+  $('search').addEventListener('input', e => { state.search = e.target.value; renderSidebar(); });
+  $('btn-new').addEventListener('click', newPaste);
+  $('btn-copy').addEventListener('click', () => copyText(state.draft.content));
+  $('btn-del').addEventListener('click', deletePaste);
+  $('btn-save').addEventListener('click', save);
+  $('btn-next').addEventListener('click', () => setTab('run'));
+  $('slug').addEventListener('click', renameSlug);
+
+  $('title').addEventListener('input', e => { state.draft.title = e.target.value; markDirty(); });
+  $('title').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('code').focus(); } });
+  $('lang').addEventListener('change', e => { state.draft.lang = e.target.value; markDirty(); });
+
+  const code = $('code');
+  code.addEventListener('input', () => { state.draft.content = code.value; markDirty(); });
+  code.addEventListener('keydown', e => {
+    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    let ok = false;
+    try { ok = document.execCommand('insertText', false, '    '); } catch { ok = false; }
+    if (!ok) {
+      code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end');
+      state.draft.content = code.value;
+      markDirty();
+    }
+    // execCommand fires 'input', which already marks the draft dirty.
+  });
+
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault();
+      if (!state.loggedOut) save();
+    }
+  });
+  window.addEventListener('beforeunload', e => {
+    if (state.dirty) { e.preventDefault(); e.returnValue = ''; }
+  });
+  // Los «hace X min» envejecen: refresco suave cada minuto.
+  setInterval(() => { if (!state.loggedOut) { renderSidebar(); renderStatus(); renderRuns(); renderRunCtl(true); } }, 60000);
+}
+
+async function init(){
+  bindEvents();
+  renderAll();
+  renderWelcome('Cargando…');
+  try {
+    state.config = await api('/api/config');
+    if (state.config.role === 'none') { showLogin(); return; }
+    state.readOnly = isVer() || !state.config.can_write;
+    applyReadOnly();
+    renderLan();
+    if (state.config.can_write && !state.readOnly && state.config.auth) accessLoop();
+  } catch (e) {
+    if (e.status === 401) return;
+  }
+  try {
+    const list = await api('/api/pastes');
+    state.pastes = Array.isArray(list) ? list : [];
+    sortPastes();
+    selectFirst();
+  } catch (e) {
+    fail(e, 'No se pudieron cargar los canales');
+    renderWelcome('No se pudieron cargar los canales — ¿el servidor está encendido?');
+  }
+}
+
+init();
+</script>
+</body>
+</html>

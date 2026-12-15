@@ -1,0 +1,9 @@
+# datos y secretos
+pastes.json
+pastes.json.*
+.relay-token
+.bak-*/
+# entorno
+env/
+__pycache__/
+*.pyc
