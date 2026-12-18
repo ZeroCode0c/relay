@@ -1046,6 +1046,10 @@ function renderRunCtl(force = false){
       h('select', {class:'role-select', id:'base-select', onchange:e => setBase(e.target.value)},
         addrs.map(a => h('option', {value:a.url, selected:a.url === state.base}, addrLabel(a) + ' — ' + a.url)))),
     h('div', {class:'hint'}, t('run.base_help'))));
+  // Túnel de Cloudflare: URL pública que cambia en cada arranque (y tarda en publicarse).
+  const tun = (state.config && state.config.tunnel) || {};
+  if (tun.mode === 'cloudflare' && tun.url && state.base === tun.url)
+    inner.append(h('div', {class:'hint'}, t(tun.ready ? 'run.cf_public' : 'run.cf_pending')));
   if (state.dirty) inner.append(h('div', {class:'warn'}, t('run.dirty_warn')));
   if (state.onelinersErr) {
     inner.append(h('div', {class:'hint'}, t('run.ol_err', {err:state.onelinersErr}),
@@ -1802,6 +1806,29 @@ function bindEvents(){
   setInterval(() => { if (!state.loggedOut) { renderSidebar(); renderStatus(); renderRuns(); renderRunCtl(true); } }, 60000);
 }
 
+// Túnel de Cloudflare abriéndose: la dirección aparece y se publica unos segundos después
+// de arrancar. Se vuelve a preguntar hasta que esté lista (o deje de haber túnel).
+async function tunnelLoop(){
+  for (;;) {
+    const tun = (state.config && state.config.tunnel) || {};
+    if (tun.mode !== 'cloudflare' || (tun.url && tun.ready)) return;
+    await new Promise(r => setTimeout(r, 5000));
+    try {
+      const cfg = await api('/api/config');
+      const was = JSON.stringify(state.config.tunnel);
+      state.config.tunnel = cfg.tunnel;
+      state.config.addresses = cfg.addresses;
+      if (JSON.stringify(cfg.tunnel) !== was) {
+        const before = state.base;
+        state.base = pickBase();
+        renderLan();
+        if (state.activeId && state.base !== before) loadOneliners(state.activeId);
+        else renderRunCtl(true);
+      }
+    } catch (e) { /* sin conexión un momento: se reintenta */ }
+  }
+}
+
 async function init(){
   await loadI18n();
   bindEvents();
@@ -1816,6 +1843,7 @@ async function init(){
     state.base = pickBase();
     renderLan();
     if (state.isAdmin && state.config.auth) accessLoop();
+    tunnelLoop();
   } catch (e) {
     if (e.status === 401) return;
   }

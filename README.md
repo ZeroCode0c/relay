@@ -140,6 +140,10 @@ relay serve                 # = python3 ~/WS/bin/relay/app.py   (no dependencies
 Open the URL with `?k=TOKEN` once: the browser keeps a cookie and the token disappears
 from the address bar. The token is **stable** (stored in `.relay-token`).
 
+Is the other PC on another network? `relay serve --tunnel tailscale` (secure, only your
+tailnet) or `relay serve --tunnel cloudflare` (quick, public URL): see
+[tunnels](#outside-your-network-tunnels---tunnel).
+
 ## Access: people and roles
 
 Relay uses **roles**, like GitHub or Google Docs. Each person has one, chosen by an admin,
@@ -204,6 +208,9 @@ The data (`pastes.json`) and the token live next to `app.py`, wherever it's laun
 | `RELAY_DATA` | `pastes.json` in the data directory | Data file |
 | `RELAY_DEBUG` | — | `1` logs every request to the console (without the token) |
 | `RELAY_PUBLIC_URL` | — | Address(es) other PCs reach the server at that can't be detected (domain, reverse proxy, forwarded port), comma-separated; listed first |
+| `RELAY_TUNNEL` | — | `tailscale` or `cloudflare`: same as `--tunnel` (see [tunnels](#outside-your-network-tunnels---tunnel)) |
+| `RELAY_CLOUDFLARED` | `cloudflared` from the PATH (or `nix run`) | `cloudflared` command for `--tunnel cloudflare` |
+| `RELAY_TAILSCALE` | `tailscale` | `tailscale` command for `--tunnel tailscale` |
 | `RELAY_LANG` | the system's (`LANG`), else `en` | Server language: console, welcome channel and scripts for those who don't pick one |
 
 ## Web UI
@@ -325,6 +332,45 @@ isn't `localhost`), otherwise the first one in the list. The sidebar lists them 
 open Relay from another device. From the terminal: `relay oneliner SLUG bash watch --base
 http://100.101.102.103:5000`. Once a script runs on the other PC, it posts its output to
 the same address it was downloaded from.
+
+### Outside your network: tunnels (`--tunnel`)
+
+If the other PC is on **another network** (another house, mobile data, the office), start
+Relay with a tunnel. There are two, depending on what you prefer:
+
+| | `relay serve --tunnel tailscale` | `relay serve --tunnel cloudflare` |
+|---|---|---|
+| It is | **Secure** | **Quick** |
+| The other PC needs | Tailscale, on your tailnet | Nothing (bash + curl, PowerShell or cmd, as always) |
+| Who reaches the server | Only this PC and the devices on your tailnet | Anyone on the internet who has the URL |
+| Address | `http://100.x.y.z:5000` and `http://machine.tailXXXX.ts.net:5000`, fixed | `https://some-random-words.trycloudflare.com`, **changes on every start** |
+| Encryption | WireGuard end to end | HTTPS up to Cloudflare (which sees the traffic) |
+| Needs on this machine | Tailscale connected (`tailscale up`) | `cloudflared` on the PATH; if missing and Nix is there, it fetches it with `nix run nixpkgs#cloudflared` |
+
+Also with `RELAY_TUNNEL=tailscale|cloudflare`. One-liners carry the tunnel address on their
+own (it's first in the list, and the one used when you open the web UI on `localhost`).
+
+**`--tunnel tailscale`** checks that Tailscale is connected and uses this machine's IP and
+MagicDNS name. **It closes, without answering, any connection that doesn't come from the
+tailnet or from this same machine**: in this mode Relay is no longer open to the local
+network and is never exposed to the internet. One-liners use the Tailscale IP (it works
+even if the other PC has MagicDNS turned off); the name is listed as an alternative. It
+needs neither `sudo` nor `tailscale serve`.
+
+**`--tunnel cloudflare`** opens a Cloudflare *quick tunnel* (no account) and prints the URL
+`https://….trycloudflare.com/?k=TOKEN`. In the background it checks that the address
+answers (Cloudflare takes from seconds to minutes to publish it) and says when it's ready,
+or if it takes more than 90 s. Stopping Relay closes the tunnel. Keep in mind:
+
+- The web UI becomes **public**: the token, roles and each channel's key protect it (don't
+  start with `RELAY_NOAUTH=1`). Anyone can *request* access: check the code before
+  accepting.
+- Quick tunnels have no uptime guarantee, and sometimes Cloudflare never publishes the
+  address (error 1016): restart to get a new one, or use Tailscale.
+- Cloudflare cuts requests at ~100 s: long waits (`relay wait`, `relay run`) go in 90 s
+  rounds, without you noticing.
+- For a fixed address through Cloudflare, create a named tunnel in your account and give
+  its domain to Relay with `RELAY_PUBLIC_URL`.
 
 ## Terminal API (`/p/<slug>`)
 
@@ -485,8 +531,11 @@ code wherever its one-liner is used.
   one-liners without `?c=` stop working; copy them again from the web UI.
 - Check that a request's **code** matches the one the other person sees before
   accepting it.
-- Everything goes over plain HTTP: it protects against other websites and curious people
-  on the LAN, not against someone capturing traffic. To regenerate the token, delete
+- On the local network everything goes over plain HTTP: it protects against other
+  websites and curious people on the LAN, not against someone capturing traffic. With
+  `--tunnel tailscale` traffic is encrypted (WireGuard) and only the tailnet gets in; with
+  `--tunnel cloudflare` it goes over HTTPS but the web UI is public (see
+  [tunnels](#outside-your-network-tunnels---tunnel)). To regenerate the token, delete
   `.relay-token` and restart; to kick someone out, remove their access in **👥 People**.
 - Prefer the **interactive** and **watch** modes (confirmation before running).
   **Direct watch** runs on that PC everything written to the channel while it's open:
@@ -500,10 +549,24 @@ python3 tests/smoke.py          # all of them; or just some: python3 tests/smoke
 ```
 
 Starts a temporary server (data in a temporary directory, never `pastes.json`) and tests
-the API, the runners, long-polling, bash end to end, watch mode, `relay run`, the web UI
-(headless Chromium), `install.sh` and the languages (complete catalogs, used keys,
-translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
+the API, the runners, long-polling, bash end to end, watch mode, `relay run`, the tunnels
+(with fake `tailscale` and `cloudflared`), the web UI (headless Chromium), `install.sh`
+and the languages (complete catalogs, used keys, translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
 `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
+
+Real networks and real clients (Linux; slower, so they're separate):
+
+```bash
+python3 tests/netlab.py         # network lab: LAN, tailnet and internet PCs, without root
+python3 tests/clients.py        # the one-liners in Docker: Alpine, Debian, Fedora, bash 3.2, pwsh
+```
+
+`netlab.py` builds several "machines" as network namespaces inside a user namespace (no
+sudo, no images, it starts in milliseconds): a LAN PC, a PC that only reaches the server
+over the tailnet, and an internet PC that only reaches a fake Cloudflare edge (HTTPS, its
+headers and its 524 cut-off). They run the real one-liners in the three modes (no tunnel,
+`--tunnel tailscale`, `--tunnel cloudflare`) and check who gets in and who doesn't.
+`clients.py` needs Docker; bash 3.2 stands in for macOS.
 
 ## License
 
@@ -522,7 +585,8 @@ translated errors and scripts). The PowerShell one is skipped without `pwsh`; wi
   version to the next.
 - If another client edits the channel open in the web UI, the editor doesn't refresh by
   itself.
-- Meant for a trusted LAN, one user, manual use: the server is the standard library's
-  `http.server` (one thread per request), not a public service.
+- Meant for a trusted LAN (or your tailnet), one user, manual use: the server is the
+  standard library's `http.server` (one thread per request), not a public service. The
+  Cloudflare tunnel is for one-off sessions, not to leave open all the time.
 - Bodies with `Transfer-Encoding: chunked` are rejected (411); the runners and `relay`
   always send `Content-Length`.

@@ -23,6 +23,16 @@ siguiendo la sección «Para agentes de IA» del README (`gh repo clone ZeroCode
 Comprueba primero que el servidor responde: `relay ls`. Si falla la conexión, ofrece
 arrancarlo con `relay serve` (en segundo plano) y hazlo solo si el usuario acepta.
 
+Si la máquina destino está **en otra red** (no la LAN), el servidor necesita un túnel;
+pregunta al usuario cuál antes de arrancarlo:
+
+- `relay serve --tunnel tailscale`: seguro. Ambas máquinas en la misma tailnet; Relay
+  solo atiende a la tailnet (la LAN queda bloqueada). Prefiérelo si el destino tiene
+  Tailscale.
+- `relay serve --tunnel cloudflare`: rápido, sin instalar nada en el destino, pero la web
+  queda pública en `https://….trycloudflare.com` (cambia en cada arranque). Espera a que
+  la consola diga que el túnel está listo antes de entregar el oneliner.
+
 ## Flujo
 
 1. **Elige el canal.** Usa un slug por máquina destino, p. ej. `agente-portatil`, `agente-win`.
@@ -33,6 +43,8 @@ arrancarlo con `relay serve` (en segundo plano) y hazlo solo si el usuario acept
    relay oneliner agente-portatil bash watch        # o: powershell watch
    # Si la máquina destino llega al servidor por Tailscale u otra VPN (no por la red
    # local), pon esa dirección: --base http://100.x.y.z:5000 (o el nombre MagicDNS).
+   # Si el servidor se arrancó con --tunnel (GET /api/config → tunnel), el oneliner ya
+   # lleva la dirección del túnel: no pongas --base.
    # Las direcciones detectadas están en GET /api/config → addresses; ante la duda,
    # pregunta al usuario por qué red se conecta esa máquina.
    ```

@@ -6,7 +6,10 @@
 #                       or in ${XDG_DATA_HOME:-~/.local/share}/relay — like app.py)
 #          RELAY_LANG  (message language: en, es…; default: your system's, else English)
 #
-#   relay serve                              start the server (python3 app.py)
+#   relay serve [--tunnel tailscale|cloudflare]
+#                                         start the server (python3 app.py); --tunnel reaches
+#                                         PCs outside your network: tailscale = only your tailnet
+#                                         (secure), cloudflare = public https URL (quick)
 #   relay ls                                 list channels
 #   relay get  SLUG [REV]                    content (optionally of an older revision)
 #   relay put  SLUG [FILE|-] [--shell S]     write the command (stdin if no file)

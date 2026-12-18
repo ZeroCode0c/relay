@@ -24,7 +24,7 @@
           checkPhase = ''
             runHook preCheck
             patchShebangs bin
-            HOME=$TMPDIR python3 tests/smoke.py 1 2 3 4 5 6 7 8 9 10 16
+            HOME=$TMPDIR python3 tests/smoke.py 1 2 3 4 5 6 7 8 9 10 16 19
             runHook postCheck
           '';
           # Read-only install: data goes to $RELAY_HOME or ~/.local/share/relay.

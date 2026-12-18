@@ -52,7 +52,8 @@ class Server:
         self.base = f"http://{HOST}:{self.port}"
         env = dict(os.environ, RELAY_LANG=lang,
                    RELAY_PUBLIC_URL="http://relay.example:8080",
-                   RELAY_HOST=HOST, RELAY_PORT=str(self.port), **(env_extra or {}))
+                   RELAY_HOST=HOST, RELAY_PORT=str(self.port))
+        env.update(env_extra or {})
         for key, value in (("RELAY_DATA", data_file), ("RELAY_TOKEN", token)):
             if value is None:
                 env.pop(key, None)
@@ -1146,6 +1147,133 @@ def t17_datos_fuera_del_codigo(srv, tmp):
             os.chmod(parent, 0o755)
 
 
+def t19_tuneles(srv, tmp):
+    """--tunnel tailscale (solo la tailnet) y --tunnel cloudflare (URL pública), con
+    `tailscale` y `cloudflared` falsos: no hace falta red ni cuenta."""
+    app = os.path.join(ROOT, "app.py")
+    # 1) La regla de la tailnet, sin red: quién se atiende según IP local y remota.
+    probe = r"""
+import app
+mine = {"100.100.1.2", "fd7a:115c:a1e0::1"}
+cases = [("127.0.0.1", "127.0.0.1", True), ("::1", "::1", True),
+         ("100.100.1.2", "100.90.3.4", True), ("100.100.1.2", "::ffff:100.90.3.4", True),
+         ("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::9", True),
+         ("192.168.1.5", "192.168.1.9", False),        # red local
+         ("100.100.1.2", "203.0.113.7", False),       # Internet por la IP de Tailscale
+         ("192.168.1.5", "100.90.3.4", False),        # tailnet, pero por otra interfaz
+         ("127.0.0.1", "100.90.3.4", False), ("basura", "127.0.0.1", False)]
+bad = [c for c in cases if app.tailnet_allows(c[0], c[1], mine) != c[2]]
+print(bad or "ok")
+"""
+    env = dict(os.environ, RELAY_HOME=os.path.join(tmp, "t19-probe"), RELAY_TOKEN=TOKEN)
+    p = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, env=env, capture_output=True,
+                       text=True, timeout=30)
+    eq(p.stdout.strip(), "ok", f"tailnet_allows: {p.stderr[-500:]}")
+
+    # 2) Tailscale: arranca con la IP y el nombre de `tailscale status` y corta la red local.
+    # (Programas falsos en Python, llamados con este intérprete: sin /bin/sh, como en Nix.)
+    fake_ts = os.path.join(tmp, "fake-tailscale.py")
+    status = {"BackendState": "Running",
+              "Self": {"DNSName": "smoke.tail0.ts.net.", "TailscaleIPs": ["100.100.1.2"]}}
+    with open(fake_ts, "w") as f:
+        f.write(f"print({json.dumps(status)!r})\n")
+    ts_cmd = f"{sys.executable} {fake_ts}"
+    s = Server(os.path.join(tmp, "t19-ts.json"), cmd=[sys.executable, app, "--tunnel", "tailscale"],
+               env_extra={"RELAY_TAILSCALE": ts_cmd, "RELAY_HOST": "0.0.0.0", "RELAY_PUBLIC_URL": ""})
+    try:
+        ok("http://100.100.1.2:%d" % s.port in s.output(), "banner con la IP de Tailscale")
+        cfg = http(s, "GET", "/api/config").json()
+        eq(cfg["tunnel"]["mode"], "tailscale", "modo")
+        urls = [(a["kind"], a["url"]) for a in cfg["addresses"]]
+        eq(urls[:2], [("tailscale", f"http://100.100.1.2:{s.port}"),
+                      ("tailscale_name", f"http://smoke.tail0.ts.net:{s.port}")], "direcciones")
+        ok(all(k in ("tailscale", "tailscale_name") for k, _ in urls), f"solo tailnet: {urls}")
+        create(s, "ts1", "echo hola")
+        ol = http(s, "GET", "/api/pastes/ts1/oneliners", headers={"Host": f"localhost:{s.port}"}).json()
+        ok(f"http://100.100.1.2:{s.port}/r/ts1.sh" in ol["bash"]["direct"], f"oneliner: {ol['bash']['direct']}")
+        lan = None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.connect(("10.255.255.255", 1))
+                lan = u.getsockname()[0]
+        except OSError:
+            pass
+        if lan and not lan.startswith("127."):
+            req = urllib.request.Request(f"http://{lan}:{s.port}/api/config")
+            try:
+                _opener.open(req, timeout=5)
+                raise AssertionError(f"la red local ({lan}) no debería llegar")
+            except AssertionError:
+                raise
+            except Exception:
+                pass                            # conexión cerrada sin respuesta
+    finally:
+        s.stop()
+    # …y se niega a arrancar si Tailscale no está conectado.
+    status["BackendState"] = "Stopped"
+    with open(fake_ts, "w") as f:
+        f.write(f"print({json.dumps(status)!r})\n")
+    try:
+        Server(os.path.join(tmp, "t19-ts2.json"), cmd=[sys.executable, app, "--tunnel", "tailscale"],
+               env_extra={"RELAY_TAILSCALE": ts_cmd}).stop()
+        raise AssertionError("arrancó con Tailscale parado")
+    except RuntimeError as e:
+        ok("Stopped" in str(e), f"mensaje de Tailscale parado: {e}")
+
+    # 3) Cloudflare: lanza cloudflared, toma su URL, https detrás del túnel y lo cierra al salir.
+    pidfile = os.path.join(tmp, "cf.pid")
+    fake_cf = os.path.join(tmp, "fake-cloudflared.py")
+    with open(fake_cf, "w") as f:
+        f.write("import os, sys, time\n"
+                f"open({pidfile!r}, 'w').write(str(os.getpid()))\n"
+                f"open({pidfile + '.args'!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+                "print('INF |  https://smoke-test-tunnel.trycloudflare.com  |', file=sys.stderr, flush=True)\n"
+                "time.sleep(300)\n")
+    cf = "https://smoke-test-tunnel.trycloudflare.com"
+    s = Server(os.path.join(tmp, "t19-cf.json"), cmd=[sys.executable, app, "--tunnel", "cloudflare"],
+               env_extra={"RELAY_CLOUDFLARED": f"{sys.executable} {fake_cf}", "RELAY_TUNNEL_CHECK": "0"})
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not (http(s, "GET", "/api/config").json()["tunnel"]["url"]
+                                              and os.path.exists(pidfile + ".args")):
+            time.sleep(0.1)
+        cfg = http(s, "GET", "/api/config").json()
+        eq(cfg["tunnel"]["url"], cf, "URL del túnel")
+        eq(cfg["addresses"][0], {"url": cf, "kind": "cloudflare", "iface": None}, "primera dirección")
+        with open(pidfile + ".args") as f:
+            ok(f"--url http://{HOST}:{s.port}" in f.read(), "cloudflared apunta al servidor")
+        create(s, "cf1", "echo hola")
+        ol = http(s, "GET", "/api/pastes/cf1/oneliners", headers={"Host": f"localhost:{s.port}"}).json()
+        ok(ol["bash"]["direct"].startswith(f"bash -c \"$(curl -fsS '{cf}/r/cf1.sh?"), ol["bash"]["direct"])
+        # Lo que llega por el túnel (desde este equipo, con X-Forwarded-Proto) es https.
+        tun = {"Host": "smoke-test-tunnel.trycloudflare.com", "X-Forwarded-Proto": "https",
+               "Cf-Connecting-Ip": "203.0.113.50"}
+        script = http(s, "GET", f"/r/cf1.sh?c={key_of(s, 'cf1')}", headers=tun, auth=False).text
+        ok(f"{cf}/o/cf1" in script, "el runner devuelve la salida por https")
+        r = http(s, "GET", f"/?k={TOKEN}", headers=tun, auth=False)
+        ok("; Secure" in r.headers.get("Set-Cookie", ""), "cookie Secure por https")
+        r = http(s, "GET", f"/?k={TOKEN}", auth=False)
+        ok("Secure" not in r.headers.get("Set-Cookie", ""), "sin Secure por http")
+        r = http(s, "POST", "/api/access", {"name": "remoto"}, headers=tun, auth=False)
+        ok(r.status in (200, 201), f"pedir acceso por el túnel: {r.status}")
+        ips = [a["ip"] for a in http(s, "GET", "/api/access").json()["requests"]]
+        ok("203.0.113.50" in ips, f"IP real del cliente: {ips}")
+        with open(pidfile) as f:
+            cf_pid = int(f.read())
+    finally:
+        s.stop()
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(cf_pid, 0)
+            time.sleep(0.1)
+        except ProcessLookupError:
+            break
+    else:
+        os.kill(cf_pid, signal.SIGKILL)
+        raise AssertionError("cloudflared siguió vivo al parar Relay")
+
+
 # ── ejecución ─────────────────────────────────────────────────────────────────
 
 class Skip(Exception):
@@ -1234,7 +1362,7 @@ TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
          ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n),
          ("17", "datos fuera del código (RELAY_HOME / XDG)", t17_datos_fuera_del_codigo),
-         ("18", "editor móvil (Chromium)", t18_mobile)]
+         ("18", "editor móvil (Chromium)", t18_mobile), ("19", "túneles (tailscale / cloudflare)", t19_tuneles)]
 
 
 def main() -> int:

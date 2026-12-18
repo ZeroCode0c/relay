@@ -130,6 +130,8 @@
   "run.danger_tail": " Anyone who can edit this channel will run code on that PC while it's open.",
   "run.base_label": "The other PC reaches this server at",
   "run.base_help": "If the other PC isn't on your local network (Tailscale, another VPN, the internet), pick the address it can reach. Your choice is remembered in this browser.",
+  "run.cf_public": "🌐 Public Cloudflare tunnel: works from any network, and the address changes every time Relay starts. The channel key in the line is what protects it: share it only with whoever should run it.",
+  "run.cf_pending": "⏳ Cloudflare hasn't published this tunnel address yet: the line may fail for a minute or two. If it keeps failing, restart Relay or use --tunnel tailscale.",
   "addr.public_url": "Configured (RELAY_PUBLIC_URL)",
   "addr.lan": "Local network",
   "addr.tailscale_name": "Tailscale (name)",
@@ -386,5 +388,18 @@
   "cli.revoked": "✓ access #{id} removed",
   "cli.invited": "✓ invitation #{id} for {name} ({role}). Link (only shown now):",
   "cli.usage_access": "usage: relay access [ls | ok ID [ROLE] | no ID | rm ID | role ID ROLE]",
-  "cli.usage_invite": "usage: relay invite NAME [viewer|editor|admin]"
+  "cli.usage_invite": "usage: relay invite NAME [viewer|editor|admin]",
+  "addr.cloudflare": "Cloudflare tunnel (public)",
+  "srv.tunnel": "tunnel",
+  "srv.usage": "usage: relay serve [--tunnel tailscale|cloudflare]\n  --tunnel tailscale   secure: only devices on your tailnet (both PCs need Tailscale)\n  --tunnel cloudflare  quick: a public https://….trycloudflare.com URL, nothing to install on the other PC\n  (also RELAY_TUNNEL=tailscale|cloudflare)",
+  "tun.ts_missing": "relay: --tunnel tailscale needs Tailscale installed and running on this PC (`tailscale status` failed).",
+  "tun.ts_down": "relay: Tailscale is not connected (state: {state}). Run `tailscale up` and try again.",
+  "tun.ts_note": "🔒 tailscale: only this PC and devices on your tailnet; the local network and the Internet are blocked.",
+  "tun.cf_missing": "relay: --tunnel cloudflare needs `cloudflared` (or Nix to fetch it). Install it, or set RELAY_CLOUDFLARED=/path/to/cloudflared.",
+  "tun.cf_checking": "(Cloudflare: checking that it answers…)",
+  "tun.cf_ready": "✅ Cloudflare tunnel ready ({secs} s). Anyone with the URL reaches the web page: the token, roles and channel keys still protect it.",
+  "tun.cf_slow": "⚠️  Cloudflare hasn't published the tunnel address yet (quick tunnels sometimes take minutes or fail). Restart, or use --tunnel tailscale.",
+  "tun.cf_died": "⚠️  cloudflared exited ({rc}): the tunnel is closed. One-liners go back to the local network.",
+  "tun.cf_note": "🌐 cloudflare: opening a public quick tunnel… (no account; the address changes every time it starts)",
+  "tun.cf_noauth": "⛔ RELAY_NOAUTH=1 with a public tunnel: anyone on the Internet could change your commands."
 }

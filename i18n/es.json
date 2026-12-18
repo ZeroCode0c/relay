@@ -130,6 +130,8 @@
   "run.danger_tail": " Cualquiera que pueda editar este canal ejecutará código en esa PC mientras esté abierta.",
   "run.base_label": "La otra PC llega a este servidor por",
   "run.base_help": "Si la otra PC no está en tu red local (Tailscale, otra VPN, Internet), elige la dirección que pueda alcanzar. Tu elección se recuerda en este navegador.",
+  "run.cf_public": "🌐 Túnel público de Cloudflare: funciona desde cualquier red, y la dirección cambia cada vez que Relay arranca. Lo que lo protege es la clave del canal que va en la línea: compártela solo con quien deba ejecutarla.",
+  "run.cf_pending": "⏳ Cloudflare aún no publica la dirección de este túnel: la línea puede fallar un minuto o dos. Si sigue fallando, reinicia Relay o usa --tunnel tailscale.",
   "addr.public_url": "Configurada (RELAY_PUBLIC_URL)",
   "addr.lan": "Red local",
   "addr.tailscale_name": "Tailscale (nombre)",
@@ -386,5 +388,18 @@
   "cli.revoked": "✓ acceso #{id} quitado",
   "cli.invited": "✓ invitación #{id} para {name} ({role}). Enlace (solo se muestra ahora):",
   "cli.usage_access": "uso: relay access [ls | ok ID [ROL] | no ID | rm ID | rol ID ROL]",
-  "cli.usage_invite": "uso: relay invite NOMBRE [lector|editor|admin]"
+  "cli.usage_invite": "uso: relay invite NOMBRE [lector|editor|admin]",
+  "addr.cloudflare": "Túnel de Cloudflare (público)",
+  "srv.tunnel": "túnel",
+  "srv.usage": "uso: relay serve [--tunnel tailscale|cloudflare]\n  --tunnel tailscale   seguro: solo los dispositivos de tu tailnet (las dos PCs necesitan Tailscale)\n  --tunnel cloudflare  rápido: una URL pública https://….trycloudflare.com, nada que instalar en la otra PC\n  (también RELAY_TUNNEL=tailscale|cloudflare)",
+  "tun.ts_missing": "relay: --tunnel tailscale necesita Tailscale instalado y en marcha en esta PC (falló `tailscale status`).",
+  "tun.ts_down": "relay: Tailscale no está conectado (estado: {state}). Ejecuta `tailscale up` y vuelve a probar.",
+  "tun.ts_note": "🔒 tailscale: solo esta PC y los dispositivos de tu tailnet; la red local e Internet quedan bloqueados.",
+  "tun.cf_missing": "relay: --tunnel cloudflare necesita `cloudflared` (o Nix para traerlo). Instálalo o define RELAY_CLOUDFLARED=/ruta/a/cloudflared.",
+  "tun.cf_checking": "(Cloudflare: comprobando que responde…)",
+  "tun.cf_ready": "✅ Túnel de Cloudflare listo ({secs} s). Cualquiera con la URL llega a la web: el token, los roles y la clave de cada canal la siguen protegiendo.",
+  "tun.cf_slow": "⚠️  Cloudflare aún no publica la dirección del túnel (los túneles rápidos a veces tardan minutos o fallan). Reinicia, o usa --tunnel tailscale.",
+  "tun.cf_died": "⚠️  cloudflared terminó ({rc}): el túnel está cerrado. Los oneliners vuelven a la red local.",
+  "tun.cf_note": "🌐 cloudflare: abriendo un túnel rápido público… (sin cuenta; la dirección cambia cada vez que arranca)",
+  "tun.cf_noauth": "⛔ RELAY_NOAUTH=1 con un túnel público: cualquiera en Internet podría cambiar tus comandos."
 }

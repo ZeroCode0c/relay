@@ -52,7 +52,9 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import ssl
 import socket
 import subprocess
 import sys
@@ -60,6 +62,7 @@ import threading
 import time
 import traceback
 import unicodedata
+import urllib.request
 from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -207,7 +210,16 @@ class Request:
         self.headers = handler.headers          # insensible a mayúsculas; valores en Latin-1
         self.remote_addr = handler.client_address[0]
         self.host = handler.headers.get("Host") or f"localhost:{PORT}"
-        self.host_url = f"http://{self.host}/"
+        # Detrás de un túnel (cloudflared, tailscale serve) la petición llega desde este mismo
+        # equipo: solo entonces se cree lo que dice el proxy sobre el esquema y el cliente.
+        self.scheme = "http"
+        if _is_loopback(self.remote_addr):
+            if (handler.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+                self.scheme = "https"
+            real = (handler.headers.get("Cf-Connecting-Ip") or "").strip()
+            if real and tunnel["mode"] == "cloudflare":
+                self.remote_addr = real[:64]
+        self.host_url = f"{self.scheme}://{self.host}/"
         self.cookies: dict = {}
         try:
             jar = SimpleCookie()
@@ -279,6 +291,12 @@ def json_response(obj, status: int = 200) -> Response:
 
 def jsonify(*args, **kwargs) -> Response:
     return json_response(args[0] if args else kwargs)
+
+
+def cookie(name: str, value: str) -> str:
+    """Cookie de sesión; con Secure si la petición llegó por HTTPS (túnel de Cloudflare)."""
+    return (f"{name}={value}; Max-Age={COOKIE_AGE}; Path=/; HttpOnly; SameSite=Strict"
+            + ("; Secure" if request.scheme == "https" else ""))
 
 
 def redirect(location: str) -> Response:
@@ -423,8 +441,20 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = True
     request_queue_size = 128            # cola de conexiones (el defecto, 5, se queda corto con long-poll)
     address_family = socket.AF_INET6 if ":" in HOST else socket.AF_INET
+
+    def verify_request(self, request, client_address):
+        """Con --tunnel tailscale solo se atiende a este equipo y a la tailnet: la conexión
+        de cualquier otro (la red local, Internet) se cierra sin responder."""
+        if tunnel["mode"] != "tailscale":
+            return True
+        try:
+            local = request.getsockname()[0]
+        except OSError:
+            return False
+        return tailnet_allows(local, client_address[0], tunnel["local_ips"])
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, socket.timeout)):
@@ -770,7 +800,7 @@ VPN_IF     = ("tailscale", "wg", "tun", "tap", "utun", "zt", "nordlynx", "proton
 VIRTUAL_IF = ("docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "lxc", "lxd", "cni", "flannel",
               "podman", "cali", "vEthernet")
 CGNAT      = ipaddress.ip_network("100.64.0.0/10")          # Tailscale y otras VPN «carrier-grade»
-KIND_ORDER = ("public_url", "lan", "tailscale_name", "tailscale", "vpn", "public", "virtual")
+KIND_ORDER = ("cloudflare", "public_url", "lan", "tailscale_name", "tailscale", "vpn", "public", "virtual")
 BASE_RE    = re.compile(r"^https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
 _addr_cache: dict = {"at": 0.0, "list": []}
 
@@ -829,31 +859,220 @@ def server_addresses() -> list:
     """[{url, kind, iface}] por orden de preferencia: configuradas, red local, Tailscale,
     otras VPN, públicas y virtuales (Docker, VMs). Se recalcula cada 30 s (una VPN puede
     conectarse con el servidor ya en marcha)."""
-    if time.time() - _addr_cache["at"] < 30:
+    turl = tunnel["url"]            # una sola lectura: el hilo del túnel puede cambiarla
+    if time.time() - _addr_cache["at"] < 30 and _addr_cache.get("tunnel") == turl:
         return _addr_cache["list"]
     items = [{"url": u, "kind": "public_url", "iface": None} for u in PUBLIC_URLS]
-    primary = lan_ip()
-    found = [(n, ip, _kind(n, ip)) for n, ip in _interfaces()]
-    found.sort(key=lambda x: (x[1] != primary,))                    # la IP de salida, primero
-    ts = _tailscale_name() if any(k == "tailscale" for *_, k in found) else None
-    if ts:
-        items.append({"url": f"http://{ts}:{PORT}", "kind": "tailscale_name", "iface": None})
-    items += [{"url": f"http://{ip}:{PORT}", "kind": k, "iface": n or None} for n, ip, k in found if k]
+    if tunnel["mode"] == "tailscale":     # el resto de direcciones están bloqueadas
+        items.insert(0, {"url": turl, "kind": "tailscale", "iface": None})  # va sin MagicDNS
+        if tunnel["name"]:
+            items.insert(1, {"url": f"http://{tunnel['name']}:{PORT}", "kind": "tailscale_name", "iface": None})
+        order = ("tailscale", "tailscale_name", "public_url")
+    else:
+        if tunnel["mode"] == "cloudflare" and turl:
+            items.insert(0, {"url": turl, "kind": "cloudflare", "iface": None})
+        primary = lan_ip()
+        found = [(n, ip, _kind(n, ip)) for n, ip in _interfaces()]
+        found.sort(key=lambda x: (x[1] != primary,))                # la IP de salida, primero
+        ts = _tailscale_name() if any(k == "tailscale" for *_, k in found) else None
+        if ts:
+            items.append({"url": f"http://{ts}:{PORT}", "kind": "tailscale_name", "iface": None})
+        items += [{"url": f"http://{ip}:{PORT}", "kind": k, "iface": n or None} for n, ip, k in found if k]
+        order = KIND_ORDER
     seen, uniq = set(), []
-    for it in sorted(items, key=lambda it: KIND_ORDER.index(it["kind"])):
+    for it in sorted(items, key=lambda it: order.index(it["kind"])):
         if it["url"] not in seen:
             seen.add(it["url"])
             uniq.append(it)
-    _addr_cache.update(at=time.time(), list=uniq)
+    _addr_cache.update(at=time.time(), list=uniq, tunnel=turl)
     return uniq
+
+
+# ── Túneles: llegar desde fuera de la red local ──────────────────────────────
+#
+#   --tunnel tailscale   seguro: solo los dispositivos de tu tailnet (WireGuard, cuentas de
+#                        Tailscale). Ambos equipos necesitan Tailscale. La red local y el
+#                        resto de Internet quedan bloqueados.
+#   --tunnel cloudflare  rápido: una URL https://….trycloudflare.com pública, sin cuenta y
+#                        sin instalar nada en la otra PC. Cualquiera con la URL llega a la
+#                        web (el token, los roles y la clave de cada canal siguen protegiendo).
+
+TUNNELS   = ("tailscale", "cloudflare")
+TAILNET   = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+CF_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+CF_MAX_WAIT = int(os.environ.get("RELAY_CF_MAX_WAIT") or 90)   # Cloudflare corta a los ~100 s
+tunnel: dict = {"mode": "", "url": None, "ready": False, "proc": None, "local_ips": set(),
+                "name": None, "error": None}
+
+
+def _ip(addr: str):
+    try:
+        a = ipaddress.ip_address(addr.split("%", 1)[0])
+    except ValueError:
+        return None
+    return a.ipv4_mapped or a if a.version == 6 else a
+
+
+def _is_loopback(addr: str) -> bool:
+    a = _ip(addr)
+    return bool(a and a.is_loopback)
+
+
+def tailnet_allows(local: str, remote: str, local_ips) -> bool:
+    """¿Se atiende la conexión `remote` → `local`? Desde este mismo equipo, siempre; si no,
+    solo si entró por la IP de Tailscale de este equipo y viene de la tailnet."""
+    lo, ro = _ip(local), _ip(remote)
+    if lo is None or ro is None:
+        return False
+    if lo.is_loopback and ro.is_loopback:
+        return True
+    mine = {_ip(i) for i in local_ips}
+    return lo in mine and any(ro in n for n in TAILNET)
+
+
+def _tailscale_cmd() -> list:
+    return shlex.split(os.environ.get("RELAY_TAILSCALE") or "tailscale")
+
+
+def start_tailscale() -> None:
+    """Comprueba que Tailscale está conectado y toma la IP y el nombre de este equipo."""
+    L = DEFAULT_LANG
+    out = _run(_tailscale_cmd() + ["status", "--json", "--peers=false"])
+    if not out:
+        raise SystemExit(tr("tun.ts_missing", L))
+    try:
+        d = json.loads(out)
+    except ValueError:
+        raise SystemExit(tr("tun.ts_missing", L))
+    state = d.get("BackendState")
+    me = d.get("Self") or {}
+    ips = [i for i in (me.get("TailscaleIPs") or []) if _ip(i)]
+    if state != "Running" or not ips:
+        raise SystemExit(tr("tun.ts_down", L, state=state or "?"))
+    v4 = [i for i in ips if ":" not in i]
+    host = v4[0] if v4 else f"[{ips[0]}]"
+    tunnel.update(mode="tailscale", url=f"http://{host}:{PORT}", ready=True,
+                  local_ips=set(ips), name=(me.get("DNSName") or "").rstrip(".") or None)
+
+
+def _cloudflared_cmd() -> list | None:
+    """cloudflared: RELAY_CLOUDFLARED, el del PATH o, con Nix, `nix run nixpkgs#cloudflared`."""
+    env = os.environ.get("RELAY_CLOUDFLARED")
+    if env:
+        return shlex.split(env)
+    if shutil.which("cloudflared"):
+        return ["cloudflared"]
+    if shutil.which("nix"):
+        return ["nix", "--extra-experimental-features", "nix-command flakes",
+                "run", "nixpkgs#cloudflared", "--"]
+    return None
+
+
+def _edge_answers(url: str) -> bool:
+    """¿Responde Relay por el túnel? Se pregunta al DNS público de Cloudflare (DoH) y se
+    conecta a su red con el nombre del túnel: así no influye la caché DNS de este equipo,
+    que guarda el «no existe» de los primeros segundos durante minutos."""
+    host = url.split("//", 1)[1]
+    ctx = ssl.create_default_context()
+    try:
+        q = urllib.request.Request(f"https://1.1.1.1/dns-query?name={host}&type=A",
+                                   headers={"Accept": "application/dns-json"})
+        with urllib.request.urlopen(q, timeout=10, context=ctx) as r:
+            ans = [a["data"] for a in json.load(r).get("Answer") or [] if a.get("type") == 1]
+        if not ans:
+            return False
+        with socket.create_connection((ans[0], 443), timeout=10) as raw:
+            with ctx.wrap_socket(raw, server_hostname=host) as tls:
+                tls.sendall(f"GET /i18n HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+                            "User-Agent: relay-tunnel-check\r\n\r\n".encode())
+                head = tls.recv(64).decode("latin-1")
+        return head.startswith("HTTP/1.1 200")
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def start_cloudflare() -> None:
+    """Abre un túnel rápido de Cloudflare hacia este servidor (en segundo plano)."""
+    L = DEFAULT_LANG
+    cmd = _cloudflared_cmd()
+    if not cmd:
+        raise SystemExit(tr("tun.cf_missing", L))
+    target = "127.0.0.1" if HOST in ("0.0.0.0", "", "::") else HOST
+    target = f"[{target}]" if ":" in target else target
+    try:
+        proc = subprocess.Popen(cmd + ["tunnel", "--no-autoupdate", "--url", f"http://{target}:{PORT}"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True)
+    except OSError as e:
+        raise SystemExit(tr("tun.cf_missing", L) + f" ({e})")
+    tunnel.update(mode="cloudflare", proc=proc)
+    global OUTPUT_MAX_WAIT, RUNNER_MAX_WAIT, API_MAX_WAIT     # ninguna espera más que el corte
+    OUTPUT_MAX_WAIT = min(OUTPUT_MAX_WAIT, CF_MAX_WAIT)
+    RUNNER_MAX_WAIT = min(RUNNER_MAX_WAIT, CF_MAX_WAIT)
+    API_MAX_WAIT = min(API_MAX_WAIT, CF_MAX_WAIT)
+    import atexit
+    atexit.register(stop_tunnel)
+    threading.Thread(target=_cloudflare_watch, args=(proc,), daemon=True).start()
+
+
+def _cloudflare_watch(proc) -> None:
+    L = DEFAULT_LANG
+    tail = []
+    for line in proc.stderr:
+        tail = (tail + [line.rstrip()])[-15:]
+        m = CF_URL_RE.search(line)
+        if m and not tunnel["url"]:
+            tunnel["url"] = m.group(0)
+            q = f"/?k={TOKEN}" if TOKEN else "/"
+            print(f"   {tr('srv.tunnel', L) + ':':<9}{tunnel['url']}{q}   {tr('tun.cf_checking', L)}",
+                  flush=True)
+            threading.Thread(target=_cloudflare_ready, daemon=True).start()
+    rc = proc.wait()
+    if tunnel["proc"] is proc:              # no lo cerramos nosotros: cloudflared terminó solo
+        tunnel.update(url=None, ready=False, error=f"exit {rc}")
+        print(tr("tun.cf_died", L, rc=rc) + ("\n   " + "\n   ".join(tail[-5:]) if tail else ""),
+              file=sys.stderr, flush=True)
+
+
+def _cloudflare_ready() -> None:
+    L = DEFAULT_LANG
+    if os.environ.get("RELAY_TUNNEL_CHECK") == "0":
+        return
+    url, start, warned = tunnel["url"], time.time(), False
+    while tunnel["url"] == url:
+        if _edge_answers(url):
+            tunnel["ready"] = True
+            print("   " + tr("tun.cf_ready", L, secs=int(time.time() - start)), flush=True)
+            return
+        if not warned and time.time() - start > 90:
+            warned = True
+            print("   " + tr("tun.cf_slow", L), file=sys.stderr, flush=True)
+        time.sleep(5)
+
+
+def stop_tunnel() -> None:
+    proc, tunnel["proc"] = tunnel["proc"], None
+    if proc and proc.poll() is None:
+        kill = getattr(os, "killpg", None)
+        try:
+            kill(proc.pid, 15) if kill else proc.terminate()
+            proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                kill(proc.pid, 9) if kill else proc.kill()
+            except OSError:
+                pass
 
 
 def base_url() -> str:
     """URL con la que otras PCs llegan al servidor (evita 'localhost' en los oneliners):
-    la del navegador; si es localhost, RELAY_PUBLIC_URL o la IP de la red local."""
+    la del navegador; si es localhost, la del túnel, RELAY_PUBLIC_URL o la IP de la red local."""
     host = request.host
     name, _, port = host.rpartition(":") if host.count(":") == 1 else (host, "", "")
     if (name or host) in ("localhost", "127.0.0.1", "[::1]"):
+        if tunnel["url"]:
+            return tunnel["url"]
         if PUBLIC_URLS:
             return PUBLIC_URLS[0]
         ip = lan_ip()
@@ -1000,8 +1219,20 @@ $relay_fail = $false
 $relay_o = New-Object System.Collections.Generic.List[object]
 $global:LASTEXITCODE = 0
 $relay_sw = [Diagnostics.Stopwatch]::StartNew()
-try {{ & ([scriptblock]::Create($relay_c)) *>&1 | ForEach-Object {{ $relay_o.Add($_); $_ }} | Out-Host }}
-catch {{ $relay_fail = $true; $relay_o.Add($_); $_ | Out-Host }}
+# PowerShell 5+: the command runs in a nested pipeline, so an `exit` in it only ends that
+# pipeline (leaving $LASTEXITCODE) and the output is still sent; otherwise it would close
+# this session before sending anything.
+$relay_st = @{{ fail = $false }}
+$relay_run = 'param($c, $o, $st) try {{ & ([scriptblock]::Create($c)) *>&1 | ForEach-Object {{ $o.Add($_); $_ }} | Out-Host }} catch {{ $st.fail = $true; $o.Add($_); $_ | Out-Host }}'
+try {{
+  if ($PSVersionTable.PSVersion.Major -ge 5) {{
+    $relay_p = [powershell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
+    $null = $relay_p.AddScript($relay_run).AddArgument($relay_c).AddArgument($relay_o).AddArgument($relay_st)
+    try {{ $null = $relay_p.Invoke() }} finally {{ $relay_p.Dispose() }}
+  }} else {{ & ([scriptblock]::Create($relay_run)) $relay_c $relay_o $relay_st }}
+}}
+catch {{ $relay_st.fail = $true; $relay_o.Add($_); $_ | Out-Host }}
+$relay_fail = $relay_st.fail
 $relay_sw.Stop()
 $relay_rc = if ($relay_fail) {{ 1 }} elseif ($global:LASTEXITCODE) {{ $global:LASTEXITCODE }} elseif ($Error.Count -gt $relay_e0) {{ 1 }} else {{ 0 }}
 $relay_t = ($relay_o | Out-String -Width 4096)
@@ -1371,7 +1602,9 @@ def api_config():
           else ({"name": None, "kind": "token"} if role == "admin" else None))
     return jsonify(auth=TOKEN is not None, role=role, me=me,
                    can_write=role in ("editor", "admin"), can_admin=role == "admin",
-                   addresses=server_addresses())
+                   addresses=server_addresses(),
+                   tunnel={"mode": tunnel["mode"] or None, "url": tunnel["url"],
+                           "ready": tunnel["ready"]})
 
 
 @app.get("/api/pastes")
@@ -1579,7 +1812,7 @@ def access_request():
     print(tr("srv.access_notice", DEFAULT_LANG, id=aid, code=a["code"],
              name=name or tr("srv.no_name", DEFAULT_LANG), ip=a["ip"]), flush=True)
     resp = json_response(_access_mine(a), 201)
-    resp.cookies.append(f"relay_view={secret}; Max-Age={COOKIE_AGE}; Path=/; HttpOnly; SameSite=Strict")
+    resp.cookies.append(cookie("relay_view", secret))
     return resp
 
 
@@ -1767,15 +2000,13 @@ def index():
     if k is not None:   # /?k=TOKEN|INVITACIÓN → cookie y redirección (sale de la barra de direcciones)
         resp = redirect("/")
         if TOKEN and token_ok(k):
-            resp.cookies.append(f"relay_token={TOKEN}; Max-Age={COOKIE_AGE}; Path=/; "
-                                "HttpOnly; SameSite=Strict")
+            resp.cookies.append(cookie("relay_token", TOKEN))
         else:
             with store.lock:
                 a = find_access(k)
                 ok = bool(a and a["status"] == "approved" and a.get("kind") == "invite")
             if ok:
-                resp.cookies.append(f"relay_view={k}; Max-Age={COOKIE_AGE}; Path=/; "
-                                    "HttpOnly; SameSite=Strict")
+                resp.cookies.append(cookie("relay_view", k))
         return resp
     return _page()
 
@@ -1812,25 +2043,70 @@ def _page() -> Response:
 
 # ── Arranque ──────────────────────────────────────────────────────────────────
 
+def parse_args(argv: list) -> str:
+    """app.py [--tunnel tailscale|cloudflare]  (también RELAY_TUNNEL). Devuelve el túnel."""
+    mode = (os.environ.get("RELAY_TUNNEL") or "").strip().lower()
+    it = iter(argv)
+    for a in it:
+        if a in ("-h", "--help"):
+            print(tr("srv.usage", DEFAULT_LANG))
+            raise SystemExit(0)
+        if a == "--tunnel" or a.startswith("--tunnel="):
+            mode = (a.split("=", 1)[1] if "=" in a else next(it, "")).strip().lower()
+        else:
+            raise SystemExit(tr("srv.usage", DEFAULT_LANG))
+    if mode in ("", "none", "off", "no"):
+        return ""
+    if mode in ("ts", "tailnet"):
+        mode = "tailscale"
+    if mode in ("cf", "trycloudflare"):
+        mode = "cloudflare"
+    if mode not in TUNNELS:
+        raise SystemExit(tr("srv.usage", DEFAULT_LANG))
+    return mode
+
+
 if __name__ == "__main__":
+    mode = parse_args(sys.argv[1:])
+    L = DEFAULT_LANG
+    if mode == "tailscale":
+        start_tailscale()
+    server = Server((HOST, PORT), Handler)      # antes del túnel: el puerto ya está tomado
     ip = lan_ip()
     q = f"/?k={TOKEN}" if TOKEN else "/"
     print("\n🚀  Relay")
-    L = DEFAULT_LANG
     print(f"   {tr('srv.local', L) + ':':<9}http://localhost:{PORT}{q}")
-    if ip:
-        print(f"   {tr('srv.lan', L) + ':':<9}http://{ip}:{PORT}{q}")
-    print(f"   {tr('srv.ver', L) + ':':<9}http://{ip or 'localhost'}:{PORT}/ver   {tr('srv.ver_note', L)}")
+    if mode == "tailscale":
+        print(f"   {'tailnet:':<9}{tunnel['url']}{q}")
+        if tunnel["name"]:
+            print(f"   {'':<9}http://{tunnel['name']}:{PORT}{q}")
+        print("   " + tr("tun.ts_note", L))
+        view = tunnel["url"]
+    else:
+        if ip:
+            print(f"   {tr('srv.lan', L) + ':':<9}http://{ip}:{PORT}{q}")
+        view = f"http://{ip or 'localhost'}:{PORT}"
+    print(f"   {tr('srv.ver', L) + ':':<9}{view}/ver   {tr('srv.ver_note', L)}")
     if TOKEN:
         print(f"   token:   {TOKEN}   {tr('srv.token_note', L, file=os.path.basename(TOKEN_FILE))}")
-        print(f"   curl:    curl -H 'X-Token: {TOKEN}' http://{ip or 'localhost'}:{PORT}/p")
+        print(f"   curl:    curl -H 'X-Token: {TOKEN}' {view}/p")
     else:
         print("   " + tr("srv.noauth", L))
-    print()
-    server = Server((HOST, PORT), Handler)
+    if mode == "cloudflare":
+        print("   " + tr("tun.cf_note", L))
+        if not TOKEN:
+            print("   " + tr("tun.cf_noauth", L))
+    print(flush=True)
+    if mode == "cloudflare":
+        start_cloudflare()
+    import signal
+    for sig in ("SIGTERM", "SIGHUP"):                # cerrar también el túnel
+        if hasattr(signal, sig):
+            signal.signal(getattr(signal, sig), lambda *_: sys.exit(0))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n" + tr("srv.stopped", DEFAULT_LANG))
     finally:
+        stop_tunnel()
         server.server_close()
