@@ -1125,7 +1125,7 @@ def t17_datos_fuera_del_codigo(srv, tmp):
         os.chmod(parent, 0o555)
     try:
         for label, extra, expected in (
-            ("XDG", {"XDG_DATA_HOME": os.path.join(tmp, "xdg")}, os.path.join(tmp, "xdg", "relay")),
+            ("XDG", {"RELAY_HOME": "", "XDG_DATA_HOME": os.path.join(tmp, "xdg")}, os.path.join(tmp, "xdg", "relay")),
             ("RELAY_HOME", {"RELAY_HOME": os.path.join(tmp, "home-data")}, os.path.join(tmp, "home-data")),
         ):
             s = Server(None, app_dir=app, env_extra=extra, token=None)
@@ -1152,6 +1152,79 @@ class Skip(Exception):
     pass
 
 
+def t18_mobile(srv, tmp):
+    """Guardar con pantalla pequeña, escritura concurrente y pérdida de red."""
+    exe = shutil.which("chromium") or shutil.which("google-chrome")
+    if not exe:
+        raise Skip("sin chromium")
+    browser = Chrome(exe, tempfile.mkdtemp(dir=tmp))
+
+    def wait(expr):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if browser.eval(expr):
+                return
+            time.sleep(.05)
+        raise AssertionError(expr)
+
+    def resize(w, h):
+        browser.send("Emulation.setDeviceMetricsOverride", session=True, width=w, height=h,
+                     mobile=True, deviceScaleFactor=2)
+        wait(f"innerHeight === {h} && innerWidth === {w} && document.querySelector('.app').offsetHeight === {h}")
+
+    def tap(selector):
+        x, y = browser.eval(f"""(() => {{
+          const r = document.querySelector('{selector}').getBoundingClientRect();
+          return [r.x+r.width/2, r.y+r.height/2];
+        }})()""")
+        browser.send("Input.dispatchTouchEvent", session=True, type="touchStart", touchPoints=[dict(x=x, y=y)])
+        browser.send("Input.dispatchTouchEvent", session=True, type="touchEnd", touchPoints=[])
+
+    try:
+        browser.send("Emulation.setTouchEmulationEnabled", session=True, enabled=True)
+        browser.open(f"{srv.base}/?k={TOKEN}", "state.config && !document.getElementById('btn-people').hidden")
+        resize(360, 640)
+        tap('#btn-new')
+        wait("state.isNew")
+        browser.eval("""window.writeCode = value => {
+          const code = document.getElementById('code');
+          code.value = value;
+          code.dispatchEvent(new Event('input'));
+        }; writeCode('echo uno')""")
+        for w, h in [(320, 568), (390, 844), (740, 360), (360, 340)]:
+            resize(w, h)
+            wait("""['code','btn-save'].every(id => {
+              const el = document.getElementById(id), r = el.getBoundingClientRect();
+              return r.height >= 40 && r.bottom <= innerHeight &&
+                el.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+            })""")
+        browser.eval("""window.realFetch = window.fetch;
+          window.fetch = async (url, opts) => {
+            if (opts?.method === 'POST') await new Promise(resolve => window.resumeSave = resolve);
+            return realFetch(url, opts);
+          }""")
+        tap('#btn-save')
+        wait("!!window.resumeSave")
+        browser.eval("writeCode('echo dos'); resumeSave()")
+        wait("!state.saving && state.activeId && state.dirty && state.tab === 'cmd'")
+        url = '/api/pastes/' + browser.eval('state.activeId')
+        eq(http(srv, 'GET', url).json()['content'], 'echo uno', 'primera versión')
+        browser.eval("window.fetch = (u,o) => o?.method === 'PUT' ? Promise.reject(new TypeError('offline')) : realFetch(u,o)")
+        tap('#btn-save')
+        wait("document.getElementById('toast').classList.contains('err') && state.dirty && !state.saving")
+        browser.eval("window.fetch = realFetch")
+        tap('#btn-save')
+        wait("!state.saving && !state.dirty")
+        eq(http(srv, 'GET', url).json()['content'], 'echo dos', 'reintento')
+        browser.open(srv.base, "state.activeId && document.getElementById('code').value === 'echo dos'")
+        tap('#btn-channels')
+        wait("document.querySelector('.sidebar').offsetHeight > 0")
+        tap('.paste-item.active')
+        wait("document.querySelector('.main').offsetHeight > 0")
+    finally:
+        browser.close()
+
+
 TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("3", "espacio de nombres único", t3_espacio_unico), ("4", "id inmutable", t4_id_inmutable),
          ("5", "validación", t5_validacion), ("6", "historial", t6_historial),
@@ -1160,7 +1233,8 @@ TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("11-12", "watch + relay run", t11_t12_watch_y_relay_run),
          ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
          ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n),
-         ("17", "datos fuera del código (RELAY_HOME / XDG)", t17_datos_fuera_del_codigo)]
+         ("17", "datos fuera del código (RELAY_HOME / XDG)", t17_datos_fuera_del_codigo),
+         ("18", "editor móvil (Chromium)", t18_mobile)]
 
 
 def main() -> int:

@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content"/>
 <title>Relay</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&family=Fraunces:opsz,wght@9..144,300;9..144,700&display=swap" rel="stylesheet"/>
@@ -280,15 +280,13 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
 
-@media (max-width:760px){
-  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"topbar" "sidebar" "main"}
-  .topbar{padding:8px 16px;min-height:52px;flex-wrap:wrap}
+#btn-channels,.mobile-label{display:none}
+@media (max-width:760px), (max-height:500px) and (pointer:coarse){
   .tagline{display:none}
-  .sidebar{border-right:none;border-bottom:1px solid var(--border);max-height:28vh}
   .side-help,.legend,.sidebar-foot .foot-help{display:none}
-  .ch-head,.edit-hint,.edit-foot{padding-left:16px;padding-right:16px}
   .tabs{padding:0 8px}
-  .tab{padding:9px 8px;font-size:12px}
+  .tab{padding:9px 5px;font-size:12px;gap:3px}
+  .tab.secondary > span:first-child{display:none}
   .pane-scroll{padding:16px}
   textarea.code{padding:12px 16px}
   .choices,.q-sub,.summary,.oneliner,.waiting,.sudo-opt{margin-left:0}
@@ -296,7 +294,41 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
   .title-input{flex:1 1 100%;min-width:0;font-size:18px}
   .q-title{font-size:13px}
   .how{grid-template-columns:minmax(0,1fr)}
-  .toast{left:16px;right:16px;bottom:16px}
+  .app{grid-template-columns:minmax(0,1fr);height:var(--visible-height,100dvh);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"topbar" "main";overflow:auto}
+  .topbar{min-height:52px;flex-wrap:wrap;gap:6px;padding:5px 10px}
+  #btn-channels{display:inline-flex}
+  .sidebar{display:none;grid-area:main;max-height:none}
+  .app.channels-open .sidebar{display:flex}
+  .app.channels-open .main{display:none}
+  .main{overflow-y:auto}
+  .channel{min-height:350px}
+  .ch-head,.edit-hint,.edit-foot{gap:6px;padding:6px 12px}
+  .ch-kicker,#cmd-hint,.tab .step{display:none}
+  .slug-chip{max-width:60%}
+  .btn,.tab,.slug-chip,select.lang-select{min-height:40px}
+  input,textarea.code,select.lang-select,.search input{font-size:16px}
+  .edit-hint,.edit-foot{justify-content:space-between}
+  .editor-wrap{min-height:60px}
+  .edit-foot{padding-bottom:max(6px,env(safe-area-inset-bottom))}
+  .statusbar{gap:4px;flex-basis:100%;justify-content:space-between}
+  #btn-save{justify-content:center;min-width:100px}
+  .mobile-label{display:inline}
+  .wide-label{display:none}
+  .toast{left:16px;right:16px;bottom:86px}
+  .app.short .logo,.app.short .whoami,.app.short .topbar-gap,
+  .app.short .statusbar{display:none}
+  .app.short .ch-head{flex-wrap:nowrap}
+  .app.short .slug-chip{max-width:25%}
+  .app.short .edit-hint{padding-block:2px}
+  .app.short .edit-hint .btn,.app.short select.lang-select{min-height:32px}
+  .app.short .topbar{flex-wrap:nowrap;overflow-x:auto;min-height:0}
+  .app.short .channel{min-height:260px}
+  .app.short .ch-head{padding-block:2px}
+  .app.short .edit-foot{padding-top:3px}
+  .app.short .tab{padding-block:4px;min-height:34px}
+  .app.short .title-input{flex-basis:0}
+  .app.short .btn{flex-shrink:0}
+  .app.short .toast{bottom:56px}
 }
 </style>
 </head>
@@ -304,6 +336,7 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
 <div id="root">
   <div class="app">
     <header class="topbar">
+      <button class="btn" id="btn-channels" aria-expanded="false" aria-controls="channels">☰ <span data-i18n="side.title"></span></button>
       <div class="logo">re<span>lay</span></div>
       <div class="tagline" data-i18n="app.tagline"></div>
       <div class="topbar-gap"></div>
@@ -313,7 +346,7 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
       <button class="btn btn-accent" id="btn-new" data-i18n="app.new_channel"></button>
     </header>
 
-    <aside class="sidebar">
+    <aside class="sidebar" id="channels">
       <div class="side-head">
         <div class="side-title"><h2 data-i18n="side.title"></h2><small id="list-count"></small></div>
         <div class="side-help" data-i18n="side.help"></div>
@@ -351,12 +384,12 @@ select.lang-pick:hover{color:var(--text);border-color:var(--muted)}
             <button class="btn btn-sm" id="btn-copy" data-i18n="cmd.copy" data-i18n-title="cmd.copy_title"></button>
           </div>
           <div class="editor-wrap">
-            <textarea class="code" id="code" data-i18n-ph="cmd.placeholder" spellcheck="false"></textarea>
+            <textarea class="code" id="code" data-i18n-ph="cmd.placeholder" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
           </div>
           <div class="edit-foot">
             <div class="statusbar" id="status"></div>
-            <button class="btn btn-accent" id="btn-save" disabled></button>
-            <button class="btn" id="btn-next" data-i18n="cmd.next"></button>
+            <button class="btn btn-accent" id="btn-save" aria-keyshortcuts="Control+s Meta+s" disabled></button>
+            <button class="btn" id="btn-next"><span class="wide-label" data-i18n="cmd.next"></span><span class="mobile-label" data-i18n="cmd.short_next"></span></button>
           </div>
         </section>
 
@@ -843,7 +876,9 @@ function renderToolbar(){
 
   const sb = $('btn-save');
   sb.disabled = !state.dirty || state.saving;
-  sb.textContent = t(state.saving ? 'save.saving' : state.isNew ? 'save.new' : (state.dirty ? 'save.save' : 'save.saved'));
+  const label = state.saving ? 'save.saving' : state.isNew ? 'save.new' : state.dirty ? 'save.save' : 'save.saved';
+  sb.replaceChildren(h('span', {class:'wide-label'}, t(label)),
+    h('span', {class:'mobile-label'}, t(state.dirty && !state.saving ? 'save.short' : label)));
   $('btn-next').hidden = state.isNew;
   $('cmd-hint').textContent = t(state.readOnly ? 'cmd.hint_ro' : 'cmd.hint');
   renderTabs();
@@ -872,12 +907,13 @@ function renderTabs(){
     if (d.secondary) kids.push(h('span', {class:'tab-sep'}));
     kids.push(h('button', {
         class: 'tab' + (d.key === state.tab ? ' on' : '') + (d.secondary ? ' secondary' : ''),
-        role: 'tab', 'aria-selected': d.key === state.tab ? 'true' : 'false',
+        role: 'tab', 'aria-label': d.label, 'aria-selected': d.key === state.tab ? 'true' : 'false',
         disabled: !!d.disabled, title: d.disabled ? d.why : null,
         onclick: () => setTab(d.key),
       },
       d.step ? h('span', {class:'step'}, d.step) : h('span', null, '🕘'),
-      d.label,
+      h('span', {class:'wide-label'}, d.label),
+      h('span', {class:'mobile-label'}, ['run','hist'].includes(d.key) ? t('tab.short_' + d.key) : d.label),
       d.badge ? h('span', {class:'badge', title:t('tab.new_outputs')}, '+' + d.badge) : null));
   }
   $('tabs').replaceChildren(...kids);
@@ -1164,6 +1200,7 @@ function selectFirst(){
 }
 
 function newPaste(){
+  showChannels(false);
   if (denyRO()) return;
   if (state.isNew) { $('title').focus(); return; }
   if (!confirmDiscard()) return;
@@ -1241,12 +1278,12 @@ async function save(){
         if (state.draftVer === ver) state.dirty = false;
       }
     }
-    toast(t(created ? 'msg.created' : 'msg.saved'));
+    if (state.sel === sel) toast(t(state.dirty ? 'status.unsaved' : created ? 'msg.created' : 'msg.saved'));
   } catch (e) {
     fail(e, t('msg.save_fail'));
   } finally {
     state.saving = false;
-    if (created) state.tab = 'run';
+    if (created && !state.dirty) state.tab = 'run';
     renderAll();
   }
 }
@@ -1697,7 +1734,26 @@ function openPeople(){
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
+function showChannels(open){
+  document.querySelector('.app').classList.toggle('channels-open', open);
+  $('btn-channels').setAttribute('aria-expanded', String(open));
+}
+
 function bindEvents(){
+  const app = document.querySelector('.app');
+  const viewport = window.visualViewport;
+  function fitScreen(){
+    const height = viewport && viewport.scale === 1 ? viewport.height : innerHeight;
+    app.style.setProperty('--visible-height', height + 'px');
+    app.classList.toggle('short', height < 500);
+  }
+  fitScreen();
+  window.addEventListener('resize', fitScreen);
+  viewport?.addEventListener('resize', fitScreen);
+  $('btn-channels').addEventListener('click', () => showChannels(!app.classList.contains('channels-open')));
+  $('list').addEventListener('click', e => {
+    if (e.target.closest('.paste-item')) showChannels(false);
+  }, true);
   $('lang').replaceChildren(...LANGS.map(l => h('option', {value:l}, l)));
 
   $('search').addEventListener('input', e => { state.search = e.target.value; renderSidebar(); });
@@ -1765,9 +1821,13 @@ async function init(){
   }
   try {
     const list = await api('/api/pastes');
+    const local = active();
     state.pastes = Array.isArray(list) ? list : [];
+    if (local) upsert(local);
     sortPastes();
-    selectFirst();
+    // A slow initial request must not replace an editor opened in the meantime.
+    if (!state.isNew && !state.activeId) selectFirst();
+    else renderSidebar();
   } catch (e) {
     fail(e, t('msg.load_fail'));
     renderWelcome(t('msg.load_fail_long'));

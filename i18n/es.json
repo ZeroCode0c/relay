@@ -61,6 +61,8 @@
   "cmd.copy": "Copiar texto",
   "cmd.copy_title": "Copiar el comando al portapapeles",
   "cmd.placeholder": "Por ejemplo:\ndf -h\nuname -a",
+  "cmd.short_next": "Siguiente →",
+  "save.short": "Guardar",
   "cmd.next": "Siguiente: ejecutar en otra PC →",
   "save.saving": "Guardando…",
   "save.new": "Guardar canal (Ctrl+S)",
@@ -68,6 +70,8 @@
   "save.saved": "✓ Guardado",
 
   "tab.cmd": "Comando",
+  "tab.short_run": "Ejecutar",
+  "tab.short_hist": "Versiones",
   "tab.run": "Ejecutar en otra PC",
   "tab.out": "Salidas",
   "tab.out_n": "Salidas ({n})",

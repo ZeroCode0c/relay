@@ -61,6 +61,8 @@
   "cmd.copy": "Copy text",
   "cmd.copy_title": "Copy the command to the clipboard",
   "cmd.placeholder": "For example:\ndf -h\nuname -a",
+  "cmd.short_next": "Next →",
+  "save.short": "Save",
   "cmd.next": "Next: run on another PC →",
   "save.saving": "Saving…",
   "save.new": "Save channel (Ctrl+S)",
@@ -68,6 +70,8 @@
   "save.saved": "✓ Saved",
 
   "tab.cmd": "Command",
+  "tab.short_run": "Run",
+  "tab.short_hist": "History",
   "tab.run": "Run on another PC",
   "tab.out": "Outputs",
   "tab.out_n": "Outputs ({n})",
