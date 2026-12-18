@@ -1491,12 +1491,14 @@ def _relay_env(srv, **extra):
 
 def _relay_run(srv, slug, cmd, timeout=60):
     """`relay run` en segundo plano; devuelve el proceso (stdout = la salida remota)."""
-    p = subprocess.Popen([os.path.join(ROOT, "bin", "relay"), "run", slug, "--timeout", str(timeout)],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=_relay_env(srv))
-    p.stdin.write(cmd.encode())
-    p.stdin.close()
-    return p
+    # El comando entra por un archivo, no por una tubería cerrada a mano: con stdin=PIPE
+    # cerrado, communicate() de Python < 3.13 falla con «flush of closed file».
+    with tempfile.TemporaryFile() as f:
+        f.write(cmd.encode())
+        f.seek(0)
+        return subprocess.Popen([os.path.join(ROOT, "bin", "relay"), "run", slug, "--timeout", str(timeout)],
+                                stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=_relay_env(srv))
 
 
 def _running(srv, slug):

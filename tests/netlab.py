@@ -432,10 +432,11 @@ def live_and_concurrent(lab, node, url, slug, silence, env=None):
     lanzado después, termina antes que él, cada uno con su salida y su código."""
     env = dict(os.environ, RELAY_URL=url, RELAY_TOKEN=TOKEN, RELAY_LANG="es", **(env or {}))
     relay = os.path.join(ROOT, "bin", "relay")
-    long = node.popen([relay, "run", slug, "--timeout", "90"], stdin=subprocess.PIPE,
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    long.stdin.write(f"echo inicio; sleep {silence}; echo medio; sleep {silence}; echo fin; exit 2".encode())
-    long.stdin.close()
+    with tempfile.TemporaryFile() as f:     # por archivo (ver _relay_run en smoke.py)
+        f.write(f"echo inicio; sleep {silence}; echo medio; sleep {silence}; echo fin; exit 2".encode())
+        f.seek(0)
+        long = node.popen([relay, "run", slug, "--timeout", "90"], stdin=f,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
         eq(long.stdout.readline(), b"inicio\n", "primera línea del largo")
         t_line = time.time()
