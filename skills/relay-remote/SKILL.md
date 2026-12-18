@@ -65,8 +65,13 @@ pregunta al usuario cuál antes de arrancarlo:
    progreso) y termina con el **exit code remoto**. Una línea final en stderr indica
    `run #N · rev R · host H · exit X`.
    Puedes lanzar varios `relay run` a la vez en el mismo canal (p. ej. un comando largo y
-   consultas rápidas mientras): el watch los ejecuta en paralelo (hasta 4) y cada `relay
-   run` recibe solo la salida de su revisión. Igualmente, el humano confirma cada uno.
+   consultas rápidas mientras): el watch los ejecuta en paralelo (hasta 4; en la otra PC
+   `RELAY_JOBS=N` lo cambia) y cada `relay run` recibe solo la salida de su revisión.
+   Igualmente, el humano confirma cada uno, en orden. Solo en paralelo lo que sea
+   **independiente**: el orden en que terminan no está garantizado, así que un paso que
+   depende de otro (instalar → usar) se lanza cuando el anterior haya terminado.
+   Si el watch se abrió con un Relay anterior, ejecuta de uno en uno (el script se
+   descarga al pegar el oneliner): pide al usuario que lo relance para tener paralelo.
 4. **Interpreta el resultado:**
    - exit `124` local → nadie ejecutó/confirmó a tiempo, o sigue en curso al acabar el
      timeout (lo dice el mensaje). Si no empezó: dile al usuario que confirme en la máquina
@@ -88,9 +93,10 @@ Otros subcomandos: `relay out SLUG` (última salida; `-f` sigue la que está en 
   destructivos o con efectos (borrar, instalar, reiniciar servicios, cambiar config,
   `sudo`) explica qué harán y pide permiso al usuario en el chat.
 - **Un paso cada vez.** Lanza comandos pequeños, lee la salida y decide el siguiente; no
-  encadenes scripts largos a ciegas.
-- **No interactivos.** No hay stdin útil ni TTY para el comando: evita editores, pagers y
-  prompts. Usa `git --no-pager`, `| cat`, `-y`/`--yes` solo con permiso. Pon límites a lo
+  encadenes scripts largos a ciegas. El paralelo es para consultas independientes
+  mientras algo largo corre, no para saltarse este ritmo.
+- **No interactivos.** No hay stdin ni TTY para el comando (en watch su stdin es
+  `/dev/null`): evita editores, pagers y prompts. Usa `git --no-pager`, `| cat`, `-y`/`--yes` solo con permiso. Pon límites a lo
   que puede no terminar (`timeout 30 ...`, `ping -c 4`, `Test-Connection -Count 4`).
 - **sudo.** Sin más, cada comando con `sudo` pediría la contraseña en la otra PC (o
   fallaría). Si la tarea necesita sudo en Linux/macOS, entrega un watch **con sesión
@@ -98,8 +104,10 @@ Otros subcomandos: `relay out SLUG` (última salida; `-f` sigue la que está en 
   contraseña una vez en esa PC; desde ahí `sudo …` / `sudo -n …` funcionan en todos los
   comandos mientras el watch siga abierto (renueva el ticket y exporta SUDO_ASKPASS).
   Explica antes al usuario qué implica (sus comandos podrán correr como root mientras
-  esté abierto) y pídele permiso. Sin sesión sudo, usa `sudo -n` y, si falla, pídele que
-  lo ejecute él o que relance el watch con `--sudo`.
+  esté abierto) y pídele permiso. Usa siempre `sudo -n …`: los comandos del watch corren
+  en segundo plano y, si sudo llegara a pedir la contraseña, se quedarían detenidos; con
+  `-n` fallan enseguida. Sin sesión sudo, si `sudo -n` falla, pídele que lo ejecute él o
+  que relance el watch con `--sudo`.
 - **Procesos que se quedan corriendo (servidores, daemons).** El runner espera a que se
   cierre la salida del comando: un proceso en segundo plano que herede stdout/stderr lo deja
   colgado hasta el timeout. Desacóplalo del todo y comprueba aparte que responde:
@@ -137,9 +145,10 @@ Otros subcomandos: `relay out SLUG` (última salida; `-f` sigue la que está en 
   oneliner nuevo. Un 404 de `/r` sin clave no significa que el canal no exista.
 - **Específico de shell:**
   - bash: el comando corre con `bash -c`; `exit N` está bien.
-  - PowerShell: corre dentro de un scriptblock. **No uses `exit`** (puede cerrar la
-    consola del usuario); usa `throw` o deja que el último comando nativo fije
-    `$LASTEXITCODE`. Errores no terminantes se capturan en la salida y dan exit 1.
+  - PowerShell: corre en su propio pipeline; `exit N` está bien (fija el exit remoto y
+    no cierra la consola del usuario, en PowerShell 5+). También valen `throw` o el
+    `$LASTEXITCODE` del último comando nativo. Errores no terminantes se capturan en la
+    salida y dan exit 1.
   - cmd: el comando es el cuerpo de un `.cmd`: usa `%%i` en `for`, y `exit /b N`
     (nunca `exit` a secas). La salida se ve al terminar, no en vivo.
 - Si el usuario cambia el comando desde la web mientras trabajas, `relay run` igualmente
