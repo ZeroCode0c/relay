@@ -38,6 +38,7 @@ Rutas principales:
   /w/<slug>.sh|.ps1      watch: espera nuevas versiones y pregunta antes de cada una
                          (?direct=1: watch directo, las ejecuta sin preguntar)
   /o/<slug>              salidas de las ejecuciones
+  /o/<slug>/start, /o/<slug>/<id>   salida en vivo: abrir, añadir trozos (?off=N), seguir
   /api/...               API JSON usada por la interfaz web
 Ver README.md para los detalles.
 """
@@ -102,6 +103,9 @@ NOAUTH     = os.environ.get("RELAY_NOAUTH") == "1"
 MAX_HISTORY     = 20                # versiones anteriores guardadas por paste
 MAX_KB          = 512               # tamaño máximo de un paste
 MAX_RUNS        = 10                # ejecuciones guardadas por canal
+RUN_STALE       = int(os.environ.get("RELAY_RUN_STALE") or 120)   # s sin noticias de una
+                                    # ejecución en curso → «perdida» (los runners avisan cada 20 s)
+MAX_QUEUE       = 50                # revisiones de `relay run` pendientes por canal
 MAX_OUTPUT      = 256 * 1024        # bytes de salida guardados por ejecución (cola)
 API_MAX_WAIT    = 30                # long-poll de la API web
 RUNNER_MAX_WAIT = 60                # long-poll del modo watch
@@ -686,6 +690,15 @@ def new_paste(pid: str, title: str, lang: str, content: str, shell: str = "auto"
             "key": new_key()}
 
 
+def _bump_same(p: dict) -> None:
+    """Revisión nueva con el mismo contenido (para volver a ejecutarlo). La anterior queda en
+    el historial con su número, para que un watch que va por detrás aún pueda pedirla."""
+    if p["content"]:
+        p["history"] = (p["history"] + [{"saved_at": p["updated"], "content": p["content"],
+                                          "rev": p["rev"]}])[-MAX_HISTORY:]
+    p["rev"] += 1
+
+
 def set_content(p: dict, content: str) -> bool:
     """Actualiza el contenido guardando la versión anterior. Devuelve si cambió."""
     if content == p["content"]:
@@ -699,6 +712,14 @@ def set_content(p: dict, content: str) -> bool:
     return True
 
 
+def next_rev(p: dict, after: int) -> int:
+    """La revisión que ejecuta un watch que ya vio `after`: la más antigua de las que se
+    pidieron ejecutar (`relay run`, ?bump=1) y aún no vio; si no hay, la última. Las
+    ediciones normales intermedias se saltan, como siempre; las de `relay run`, nunca."""
+    cands = [r for r in p.get("queue", []) if r > after and content_at_rev(p, r) is not None]
+    return min(cands + [p["rev"]])
+
+
 def content_at_rev(p: dict, rev: int) -> str | None:
     if rev == p["rev"]:
         return p["content"]
@@ -709,6 +730,7 @@ def content_at_rev(p: dict, rev: int) -> str | None:
 
 
 store = Store(DATA_FILE)
+_RUNS_V0 = max([r.get("v", 0) for rs in store.db["runs"].values() for r in rs] or [0])
 
 
 # ── Validación ────────────────────────────────────────────────────────────────
@@ -762,6 +784,8 @@ def int_arg(name: str, default: int | None = None, maximum: int | None = None) -
 # ── Serialización ─────────────────────────────────────────────────────────────
 
 def summary(p: dict) -> dict:
+    with store.lock:
+        reap(p["id"])
     runs = store.runs(p["id"])
     last = runs[-1] if runs else None
     return {
@@ -769,7 +793,8 @@ def summary(p: dict) -> dict:
         "content": p["content"], "created": p["created"], "updated": p["updated"],
         "rev": p["rev"], "history_count": len(p["history"]), "runs_count": len(runs),
         "last_run": ({"id": last["id"], "exit": last["exit"], "host": last["host"],
-                      "at": last["at"]} if last else None),
+                      "at": last["at"], "running": bool(last.get("running")),
+                      "lost": bool(last.get("lost"))} if last else None),
     }
 
 
@@ -1158,99 +1183,271 @@ def _ascii(s: str) -> str:
 
 
 def render_sh(slug: str, rev: int, content: str, interactive: bool, out_url: str, lang: str) -> str:
+    """Runner de bash. La salida se ve en la terminal y va llegando al servidor mientras el
+    comando corre: un proceso aparte manda cada segundo lo nuevo (POST /o/<slug>/<id>?off=N)
+    y, al terminar, el último trozo con el código de salida. Si no se puede abrir la
+    ejecución en vivo, manda todo al final como antes (POST /o/<slug>).
+
+    El watch lo usa en dos pasos: RELAY_ASK_ONLY=1 solo pregunta (código 0 = sí) y
+    RELAY_NO_ASK=1 ejecuta sin volver a preguntar; RELAY_TAG pone una etiqueta delante de
+    cada línea en la terminal (ejecuciones a la vez). Se borran antes de ejecutar el comando.
+    Compatible con bash 3.2 (macOS)."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     if not content.endswith("\n"):
         content += "\n"
     delim = "__RELAY_EOF_" + secrets.token_hex(6)
     while delim in content:
         delim = "__RELAY_EOF_" + secrets.token_hex(6)
+    base, _, query = out_url.partition("?")
     confirm = ""
     cancel = _sq(tr("runner.cancelled", lang))
     if interactive:
         confirm = f"""\
-  printf '\\033[36m%s\\033[0m\\n' {_sq(tr("runner.header", lang, slug=slug, rev=rev))} >&2
-  printf '%s\\n' "$__relay_c" >&2
-  printf '\\033[36m──\\033[0m\\n' >&2
-  local __relay_a=''
-  if ! read -r -p {_sq(tr("runner.ask", lang))} __relay_a </dev/tty; then echo >&2; echo {cancel} >&2; return 1; fi
-  case "$__relay_a" in [{yes_keys(lang)}]*) ;; *) echo {cancel} >&2; return 1 ;; esac
+  if [ -n "$__relay_ask" ]; then
+    printf '\\033[36m%s\\033[0m\\n' {_sq(tr("runner.header", lang, slug=slug, rev=rev))} >&2
+    printf '%s\\n' "$__relay_c" >&2
+    printf '\\033[36m──\\033[0m\\n' >&2
+    local __relay_a=''
+    if ! read -r -p {_sq(tr("runner.ask", lang))} __relay_a </dev/tty; then echo >&2; echo {cancel} >&2; return 1; fi
+    case "$__relay_a" in [{yes_keys(lang)}]*) ;; *) echo {cancel} >&2; return 1 ;; esac
+  fi
 """
     return f"""\
 # Relay runner · canal {slug} · rev {rev}
 __relay_main() {{
-  local __relay_u={_sq(out_url)}
+  local __relay_u={_sq(out_url)} __relay_b={_sq(base)} __relay_q={_sq(query)}
   local __relay_c
   __relay_c=$(cat <<'{delim}'
 {content}{delim}
 )
-{confirm}  local __relay_o __relay_rc __relay_t0=$SECONDS
+  local __relay_ask=1 __relay_only="${{RELAY_ASK_ONLY:-}}" __relay_tag="${{RELAY_TAG:-}}"
+  [ -n "${{RELAY_NO_ASK:-}}" ] && __relay_ask=""
+  unset RELAY_ASK_ONLY RELAY_NO_ASK RELAY_TAG
+{confirm}  [ -n "$__relay_only" ] && return 0
+  local __relay_o __relay_rc __relay_t0=$SECONDS __relay_id="" __relay_sp="" __relay_max=262144
+  local __relay_host="${{HOSTNAME:-$(uname -n 2>/dev/null)}}" __relay_user="${{USER:-$(id -un 2>/dev/null)}}"
   __relay_o=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
+  __relay_id=$(curl -fsS -m 15 -X POST -D "$__relay_o.h" -H "X-Host: $__relay_host" \\
+      -H "X-User: $__relay_user" -H "X-Shell: ${{RELAY_SHELL:-bash}}" \\
+      "$__relay_b/start?$__relay_q" 2>/dev/null | tr -cd '0-9')
+  if [ -n "$__relay_id" ]; then
+    __relay_max=$(tr -d '\\r' <"$__relay_o.h" | sed -n 's/^[Xx]-[Mm]ax-[Oo]utput: *//p' | tail -n 1)
+    __relay_max=${{__relay_max:-262144}}
+    printf '0' >"$__relay_o.off"
+    ( __relay_beat=$SECONDS
+      while [ ! -e "$__relay_o.stop" ]; do sleep 1; __relay_push; done ) >/dev/null 2>&1 &
+    __relay_sp=$!
+  fi
   trap ':' INT
-  "${{RELAY_SHELL:-bash}}" -c "$__relay_c" 2>&1 | tee "$__relay_o"
+  if [ -n "$__relay_tag" ]; then
+    "${{RELAY_SHELL:-bash}}" -c "$__relay_c" 2>&1 | tee "$__relay_o" | __relay_label
+  else
+    "${{RELAY_SHELL:-bash}}" -c "$__relay_c" 2>&1 | tee "$__relay_o"
+  fi
   __relay_rc=${{PIPESTATUS[0]}}
   trap - INT
-  if curl -fsS -m 30 -o /dev/null --data-binary @"$__relay_o" \\
+  local __relay_sent="" __relay_try=0 __relay_r
+  if [ -n "$__relay_id" ]; then
+    : >"$__relay_o.stop"                    # sin esperarle: un envío suyo a medias o tardío
+    kill "$__relay_sp" 2>/dev/null; wait "$__relay_sp" 2>/dev/null   # no duplica (offsets)
+    while [ "$__relay_try" -lt 8 ]; do
+      __relay_push end; __relay_r=$?
+      case "$__relay_r" in 0) __relay_sent=1; break ;; 2) ;; 3) break ;; *) sleep 2 ;; esac
+      __relay_try=$((__relay_try + 1))
+    done
+  fi
+  if [ -z "$__relay_sent" ]; then          # sin ejecución en vivo (o se perdió): todo de una vez
+    curl -fsS -m 30 -o /dev/null --data-binary @"$__relay_o" \\
       -H 'Content-Type: text/plain; charset=utf-8' \\
       -H "X-Exit: $__relay_rc" -H "X-Duration: $((SECONDS - __relay_t0))" \\
-      -H "X-Host: ${{HOSTNAME:-$(uname -n 2>/dev/null)}}" \\
-      -H "X-User: ${{USER:-$(id -un 2>/dev/null)}}" \\
-      -H "X-Shell: ${{RELAY_SHELL:-bash}}" "$__relay_u"; then
-    printf '\\033[2m'{_sq(tr("runner.sent", lang, rc="%s"))}'\\033[0m\\n' "$__relay_rc" >&2
+      -H "X-Host: $__relay_host" -H "X-User: $__relay_user" \\
+      -H "X-Shell: ${{RELAY_SHELL:-bash}}" "$__relay_u" && __relay_sent=1
+  fi
+  if [ -n "$__relay_sent" ]; then
+    printf '\\033[2m%s'{_sq(tr("runner.sent", lang, rc="%s"))}'\\033[0m\\n' "${{__relay_tag:+[$__relay_tag] }}" "$__relay_rc" >&2
   else
     printf '%s\\n' {_sq(tr("runner.send_fail", lang))} >&2
   fi
-  rm -f "$__relay_o"
+  rm -f "$__relay_o" "$__relay_o.h" "$__relay_o.off" "$__relay_o.stop" "$__relay_o.ph"
   return "$__relay_rc"
+}}
+# Manda lo nuevo desde el último byte confirmado ($1 = end: el último trozo, con el código).
+# 0 = enviado, 2 = el servidor pide otro punto de partida (reintentar), 3 = la ejecución ya
+# no existe, 1 = error de red.
+__relay_push() {{
+  local off n skip="" q code
+  off=$(cat "$__relay_o.off" 2>/dev/null); off=${{off:-0}}
+  n=$(wc -c <"$__relay_o" | tr -d ' ')
+  if [ "$1" != end ] && [ "$n" -le "$off" ] && [ $((SECONDS - __relay_beat)) -lt 20 ]; then return 0; fi
+  if [ $((n - off)) -gt "$__relay_max" ]; then off=$((n - __relay_max)); skip="&skip=1"; fi
+  q="off=$off$skip"
+  [ "$1" = end ] && q="$q&end=1"
+  code=$(tail -c +$((off + 1)) "$__relay_o" | head -c $((n - off)) | curl -sS -m 30 -o /dev/null \\
+      -D "$__relay_o.ph" -w '%{{http_code}}' --data-binary @- -H 'Content-Type: application/octet-stream' \\
+      -H "X-Exit: ${{__relay_rc:-}}" -H "X-Duration: $((SECONDS - __relay_t0))" \\
+      "$__relay_b/$__relay_id?$__relay_q&$q") || return 1
+  case "$code" in
+    2??) printf '%s' "$n" >"$__relay_o.off"; __relay_beat=$SECONDS; return 0 ;;
+    409) off=$(tr -d '\\r' <"$__relay_o.ph" | sed -n 's/^[Xx]-[Oo]ffset: *//p' | tail -n 1)
+         printf '%s' "${{off:-0}}" >"$__relay_o.off"; return 2 ;;
+    404|410) return 3 ;;
+    *) return 1 ;;
+  esac
+}}
+__relay_label() {{
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do printf '\\033[2m[%s]\\033[0m %s\\n' "$__relay_tag" "$l"; done
 }}
 __relay_main
 """
 
 
+# Ejecutar en un runspace aparte (para leer la salida mientras corre y para que el watch
+# pueda tener varias a la vez) y, dentro, en un pipeline anidado: así un `exit N` del
+# comando solo termina ese pipeline y deja $LASTEXITCODE (si no, cerraría la ventana).
+_PS_INNER = ("param($c, $o) try { & ([scriptblock]::Create($c)) *>&1 | Out-String -Stream -Width 4096"
+             " | ForEach-Object { $o.Add($_) } } catch { $global:relay_fail = $true;"
+             " $_ | Out-String -Stream -Width 4096 | ForEach-Object { $o.Add($_) } }")
+_PS_OUTER = ("param($c, $o, $inner) $global:LASTEXITCODE = 0; $global:relay_fail = $false;"
+             " $p = [powershell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace);"
+             " $null = $p.AddScript($inner).AddArgument($c).AddArgument($o);"
+             " try { $null = $p.Invoke() } catch { $global:relay_fail = $true; $o.Add(($_ | Out-String)) }"
+             " finally { $p.Dispose() }")
+
+
 def render_ps(slug: str, rev: int, content: str, interactive: bool, out_url: str, lang: str) -> str:
-    # Todo el script es ASCII: Windows PowerShell 5.1 decodifica text/plain como Latin-1.
-    # El comando y el slug van en base64 (UTF-8) para evitar problemas de comillas y acentos.
+    """Runner de PowerShell (5.1+). Todo el script es ASCII: Windows PowerShell 5.1 decodifica
+    text/plain como Latin-1; el comando va en base64 (UTF-8). La salida se ve en la consola y
+    va llegando al servidor cada segundo (POST /o/<slug>/<id>?off=N), y al final con el
+    código. El watch lo usa con $global:RELAY_ASK_ONLY (solo preguntar; la respuesta queda en
+    $global:RELAY_ANSWER), $global:RELAY_NO_ASK y $global:RELAY_ASYNC (no esperar: deja la
+    ejecución en $global:RELAY_JOB, con sus funciones pump y finish)."""
     b64 = base64.b64encode(content.encode()).decode()
+    base, _, query = out_url.partition("?")
     confirm = ""
     if interactive:
         confirm = f"""\
-Write-Host {_ps(tr("runner.header", lang, slug=slug, rev=rev))} -ForegroundColor Cyan
-Write-Host $relay_c
-Write-Host '--' -ForegroundColor Cyan
-$relay_a = Read-Host {_ps(tr("runner.ask", lang).strip())}
-if ($relay_a -cnotmatch '^[{yes_keys(lang)}]') {{ Write-Host {_ps(tr("runner.cancelled", lang))}; return }}
+if ($relay_ask) {{
+  Write-Host {_ps(tr("runner.header", lang, slug=slug, rev=rev))} -ForegroundColor Cyan
+  Write-Host $relay_c
+  Write-Host '--' -ForegroundColor Cyan
+  $relay_a = Read-Host {_ps(tr("runner.ask", lang).strip())}
+  if ($relay_a -cnotmatch '^[{yes_keys(lang)}]') {{ Write-Host {_ps(tr("runner.cancelled", lang))}; return }}
+}}
 """
+    sent = _ps(tr("runner.sent", lang, rc="{0}"))
+    fail = _ps(tr("runner.send_fail", lang))
     return f"""\
 # Relay runner - canal {slug} - rev {rev}
 & {{
+$ProgressPreference = 'SilentlyContinue'
 $relay_u = '{out_url}'
 $relay_c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))
-{confirm}$relay_e0 = $Error.Count
-$relay_fail = $false
-$relay_o = New-Object System.Collections.Generic.List[object]
-$global:LASTEXITCODE = 0
-$relay_sw = [Diagnostics.Stopwatch]::StartNew()
-# PowerShell 5+: the command runs in a nested pipeline, so an `exit` in it only ends that
-# pipeline (leaving $LASTEXITCODE) and the output is still sent; otherwise it would close
-# this session before sending anything.
-$relay_st = @{{ fail = $false }}
-$relay_run = 'param($c, $o, $st) try {{ & ([scriptblock]::Create($c)) *>&1 | ForEach-Object {{ $o.Add($_); $_ }} | Out-Host }} catch {{ $st.fail = $true; $o.Add($_); $_ | Out-Host }}'
+$relay_ask = -not $global:RELAY_NO_ASK
+$relay_only = [bool]$global:RELAY_ASK_ONLY
+$relay_async = [bool]$global:RELAY_ASYNC
+$relay_tag = $global:RELAY_TAG
+$global:RELAY_NO_ASK = $null; $global:RELAY_ASK_ONLY = $null; $global:RELAY_ASYNC = $null
+$global:RELAY_TAG = $null; $global:RELAY_JOB = $null; $global:RELAY_ANSWER = $false
+{confirm}$global:RELAY_ANSWER = $true
+if ($relay_only) {{ return }}
+$j = @{{ b = '{base}'; q = '{query}'; u = $relay_u; tag = $relay_tag; id = $null; sent = 0; base = 0
+        max = 262144; buf = (New-Object IO.MemoryStream); last = [DateTime]::MinValue
+        beat = [DateTime]::UtcNow; rc = $null; fail = $false; stopped = $false
+        sw = [Diagnostics.Stopwatch]::StartNew()
+        meta = ('&h=' + [uri]::EscapeDataString([Environment]::MachineName) + '&u=' + [uri]::EscapeDataString([Environment]::UserName) + '&s=' + [uri]::EscapeDataString('powershell ' + $PSVersionTable.PSVersion)) }}
 try {{
-  if ($PSVersionTable.PSVersion.Major -ge 5) {{
-    $relay_p = [powershell]::Create([Management.Automation.RunspaceMode]::CurrentRunspace)
-    $null = $relay_p.AddScript($relay_run).AddArgument($relay_c).AddArgument($relay_o).AddArgument($relay_st)
-    try {{ $null = $relay_p.Invoke() }} finally {{ $relay_p.Dispose() }}
-  }} else {{ & ([scriptblock]::Create($relay_run)) $relay_c $relay_o $relay_st }}
+  $relay_r = Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 15 -Uri ($j.b + '/start?' + $j.q + $j.meta)
+  $j.id = [long](([string]$relay_r.Content).Trim())
+  $relay_mx = @($relay_r.Headers['X-Max-Output'])[0]
+  if ($relay_mx) {{ $j.max = [long]$relay_mx }}
+}} catch {{ $j.id = $null }}
+# pump: muestra lo nuevo y, como mucho cada segundo (o al final), lo manda desde el ultimo
+# byte confirmado. 0 = enviado, 2 = el servidor pide otro punto de partida, 3 = la ejecucion
+# ya no existe, 1 = error de red.
+$j.pump = {{
+  param($j, $final)
+  $sb = New-Object Text.StringBuilder
+  foreach ($l in $j.out.ReadAll()) {{
+    $t = [string]$l
+    if ($j.tag) {{ Write-Host ('[' + $j.tag + '] ' + $t) }} else {{ Write-Host $t }}
+    $null = $sb.Append($t).Append("`n")
+  }}
+  if ($sb.Length) {{ $by = [Text.Encoding]::UTF8.GetBytes($sb.ToString()); $j.buf.Write($by, 0, $by.Length) }}
+  if (-not $j.id) {{ return }}
+  $now = [DateTime]::UtcNow
+  $total = $j.base + $j.buf.Length
+  if (-not $final) {{
+    if (($now - $j.last).TotalSeconds -lt 1) {{ return }}
+    if ($total -le $j.sent -and ($now - $j.beat).TotalSeconds -lt 20) {{ return }}
+  }}
+  $j.last = $now
+  $off = $j.sent; $q = ''
+  if ($total - $off -gt $j.max) {{ $off = $total - $j.max; $q = '&skip=1' }}
+  if ($off -lt $j.base) {{ $off = $j.base; $q = '&skip=1' }}
+  if ($final) {{ $q += '&end=1' }}
+  $all = $j.buf.ToArray()
+  $body = New-Object byte[] ($all.Length - ($off - $j.base))
+  [Array]::Copy($all, ($off - $j.base), $body, 0, $body.Length)
+  $hd = @{{ 'X-Exit' = [string]$j.rc; 'X-Duration' = $j.sw.Elapsed.TotalSeconds.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) }}
+  try {{
+    $null = Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 30 -Headers $hd -Body $body -ContentType 'application/octet-stream' -Uri ($j.b + '/' + $j.id + '?' + $j.q + '&off=' + $off + $q)
+    $j.sent = $total; $j.beat = $now
+    if ($j.buf.Length -gt 4 * $j.max) {{
+      $keep = New-Object byte[] $j.max
+      [Array]::Copy($all, $all.Length - $j.max, $keep, 0, $j.max)
+      $j.buf = New-Object IO.MemoryStream; $j.buf.Write($keep, 0, $keep.Length); $j.base = $total - $j.max
+    }}
+    return 0
+  }} catch {{
+    $sc = 0; $xo = $null
+    try {{ $sc = [int]$_.Exception.Response.StatusCode }} catch {{ }}
+    if ($sc -eq 409) {{
+      try {{ $xo = $_.Exception.Response.Headers['X-Offset'] }} catch {{ }}
+      if (-not $xo) {{ try {{ $xo = @($_.Exception.Response.Headers.GetValues('X-Offset'))[0] }} catch {{ }} }}
+      if ($xo) {{ $j.sent = [long]$xo }}
+      return 2
+    }}
+    if ($sc -eq 404 -or $sc -eq 410) {{ $j.id = $null; return 3 }}
+    return 1
+  }}
 }}
-catch {{ $relay_st.fail = $true; $relay_o.Add($_); $_ | Out-Host }}
-$relay_fail = $relay_st.fail
-$relay_sw.Stop()
-$relay_rc = if ($relay_fail) {{ 1 }} elseif ($global:LASTEXITCODE) {{ $global:LASTEXITCODE }} elseif ($Error.Count -gt $relay_e0) {{ 1 }} else {{ 0 }}
-$relay_t = ($relay_o | Out-String -Width 4096)
-$relay_q = '&x=' + $relay_rc + '&d=' + $relay_sw.Elapsed.TotalSeconds.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) + '&h=' + [uri]::EscapeDataString([Environment]::MachineName) + '&u=' + [uri]::EscapeDataString([Environment]::UserName) + '&s=' + [uri]::EscapeDataString('powershell ' + $PSVersionTable.PSVersion)
-try {{
-  Invoke-RestMethod -Method Post -Uri ($relay_u + $relay_q) -Body ([Text.Encoding]::UTF8.GetBytes($relay_t)) -ContentType 'text/plain; charset=utf-8' | Out-Null
-  Write-Host ({_ps(tr("runner.sent", lang, rc="{0}"))} -f $relay_rc) -ForegroundColor DarkGray
-}} catch {{ Write-Warning ({_ps(tr("runner.send_fail", lang))} + ": $_") }}
+# finish: espera el final (o lo detiene si se interrumpio: codigo 130), calcula el codigo y
+# manda lo que falte; si no hubo ejecucion en vivo, todo de una vez como antes.
+$j.finish = {{
+  param($j)
+  if (-not $j.h.IsCompleted) {{ try {{ $j.ps.Stop() }} catch {{ }}; $j.stopped = $true }}
+  try {{ $null = $j.ps.EndInvoke($j.h) }} catch {{ $j.fail = $true }}
+  $pv = $j.rs.SessionStateProxy
+  $lec = $pv.GetVariable('LASTEXITCODE'); $f = $pv.GetVariable('relay_fail'); $ne = @($pv.GetVariable('Error')).Count
+  $j.sw.Stop()
+  $j.rc = if ($j.stopped) {{ 130 }} elseif ($j.fail -or $f) {{ 1 }} elseif ($lec) {{ $lec }} elseif ($ne -gt 0) {{ 1 }} else {{ 0 }}
+  $ok = $false
+  for ($i = 0; $i -lt 8; $i++) {{
+    $r = & $j.pump $j $true
+    if (-not $j.id) {{ break }}
+    if ($r -eq 0) {{ $ok = $true; break }}
+    if ($r -ne 2) {{ Start-Sleep -Seconds 2 }}
+  }}
+  if (-not $ok) {{
+    $t = [Text.Encoding]::UTF8.GetString($j.buf.ToArray())
+    $lq = '&x=' + $j.rc + '&d=' + $j.sw.Elapsed.TotalSeconds.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) + $j.meta
+    try {{ $null = Invoke-RestMethod -Method Post -Uri ($j.u + $lq) -Body ([Text.Encoding]::UTF8.GetBytes($t)) -ContentType 'text/plain; charset=utf-8'; $ok = $true }} catch {{ }}
+  }}
+  $pre = ''; if ($j.tag) {{ $pre = '[' + $j.tag + '] ' }}
+  if ($ok) {{ Write-Host ($pre + ({sent} -f $j.rc)) -ForegroundColor DarkGray }} else {{ Write-Warning ($pre + {fail}) }}
+  try {{ $j.ps.Dispose(); $j.rs.Dispose() }} catch {{ }}
+}}
+$j.out = New-Object 'Management.Automation.PSDataCollection[psobject]'
+$j.rs = [runspacefactory]::CreateRunspace($Host)
+$j.rs.Open()
+$j.ps = [powershell]::Create()
+$j.ps.Runspace = $j.rs
+$null = $j.ps.AddScript({_ps(_PS_OUTER)}).AddArgument($relay_c).AddArgument($j.out).AddArgument({_ps(_PS_INNER)})
+$j.h = $j.ps.BeginInvoke()
+if ($relay_async) {{ $global:RELAY_JOB = $j; return }}
+try {{ while (-not $j.h.IsCompleted) {{ $null = & $j.pump $j $false; Start-Sleep -Milliseconds 250 }} }}
+finally {{ & $j.finish $j }}
 }}
 """
 
@@ -1366,18 +1563,31 @@ def _watch_sudo_sh(lang: str) -> str:
 """
 
 
-def render_watch_sh(slug: str, base: str, key: str, direct: bool, lang: str, sudo: bool = False) -> str:
+def render_watch_sh(slug: str, base: str, key: str, direct: bool, lang: str, sudo: bool = False,
+                    jobs: int = 4) -> str:
+    """Watch de bash: espera versiones nuevas y, tras confirmar (o directamente), las ejecuta
+    en segundo plano, cada una con su salida y su ejecución: un comando largo no bloquea los
+    siguientes. Como mucho `jobs` a la vez (RELAY_JOBS en la otra PC lo cambia). Cada
+    ejecución va en su propio grupo de procesos: Ctrl+C las interrumpe (su salida, con
+    código 130, se envía igual) y cierra el watch."""
     url = _url(base, f"/r/{slug}.sh", c=key, i=0 if direct else 1, l=_lang_param(lang))
     how = tr("watch.how_direct" if direct else "watch.how_ask", lang)
     sudo_fns = _watch_sudo_sh(lang) if sudo else ""
     sudo_start = "  __relay_sudo_init\n" if sudo else ""
     sudo_refresh = "__relay_sudo_refresh; " if sudo else ""
-    cleanup = '__relay_sudo_end; rm -f "$__relay_h"' if sudo else 'rm -f "$__relay_h"'
+    cleanup = '__relay_stop; __relay_sudo_end; rm -f "$__relay_h"' if sudo else '__relay_stop; rm -f "$__relay_h"'
+    ask = "" if direct else """\
+      RELAY_ASK_ONLY=1 bash -c "$__relay_s"; __relay_a=$?
+      [ "$__relay_a" -ge 128 ] && exit 130
+      [ "$__relay_a" -ne 0 ] && continue
+"""
     return f"""\
 # Relay watch{" directo" if direct else ""}{" + sudo" if sudo else ""} · canal {slug}
 __relay_watch() {{
-  local __relay_s __relay_nr __relay_code __relay_rev=0
-  __relay_h="" __relay_sd="" __relay_ka=""        # globales: la limpieza (EXIT) corre tras la función
+  local __relay_s __relay_nr __relay_code __relay_rev=0 __relay_a __relay_p __relay_n __relay_said
+  local __relay_max="${{RELAY_JOBS:-{jobs}}}"
+  case "$__relay_max" in ''|*[!0-9]*|0) __relay_max={jobs} ;; esac
+  __relay_h="" __relay_sd="" __relay_ka="" __relay_pids=""   # globales: la limpieza corre tras la función
 {sudo_fns}  __relay_h=$(mktemp "${{TMPDIR:-/tmp}}/relay.XXXXXX") || return 1
   trap '{cleanup}' EXIT
   trap 'echo; exit 130' INT TERM HUP
@@ -1393,23 +1603,75 @@ __relay_watch() {{
     esac
     __relay_nr=$(tr -d '\\r' <"$__relay_h" | sed -n 's/^[Xx]-[Rr]ev: *//p' | tail -n 1)
     [ -n "$__relay_nr" ] && __relay_rev=$__relay_nr
-    [ "$__relay_code" = 200 ] && [ -n "$__relay_s" ] && {{ {sudo_refresh}bash -c "$__relay_s"; }}
+    if [ "$__relay_code" = 200 ] && [ -n "$__relay_s" ]; then
+{ask}      __relay_said=""
+      while __relay_reap; [ "$__relay_n" -ge "$__relay_max" ]; do
+        [ -z "$__relay_said" ] && printf '\\033[2m'{_sq(tr("watch.full", lang, n="%s"))}'\\033[0m\\n' "$__relay_max" >&2
+        __relay_said=1; sleep 1
+      done
+      {sudo_refresh}set -m
+      RELAY_NO_ASK=1 RELAY_TAG="rev $__relay_rev" bash -c "$__relay_s" </dev/null &
+      __relay_p=$!
+      set +m
+      __relay_pids="$__relay_pids $__relay_p"
+    fi
   done
+}}
+# Quita de la lista las ejecuciones que ya terminaron; deja en __relay_n cuántas siguen.
+__relay_reap() {{
+  local p alive=""
+  __relay_n=0
+  for p in $__relay_pids; do
+    if kill -0 "$p" 2>/dev/null; then alive="$alive $p"; __relay_n=$((__relay_n + 1)); else wait "$p" 2>/dev/null; fi
+  done
+  __relay_pids=$alive
+}}
+# Ctrl+C: interrumpe las ejecuciones en curso (envían su salida con código 130) y las espera
+# unos segundos; si alguna no termina, la mata.
+__relay_stop() {{
+  local p i=0
+  __relay_reap
+  [ -z "$__relay_pids" ] && return 0
+  for p in $__relay_pids; do kill -INT -- "-$p" 2>/dev/null || kill -INT "$p" 2>/dev/null; done
+  while __relay_reap; [ "$__relay_n" -gt 0 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  for p in $__relay_pids; do kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; done
 }}
 __relay_watch
 """
 
 
-def render_watch_ps(slug: str, base: str, key: str, direct: bool, lang: str) -> str:
+def render_watch_ps(slug: str, base: str, key: str, direct: bool, lang: str, jobs: int = 4) -> str:
+    """Watch de PowerShell: como el de bash. Cada versión confirmada corre en su runspace sin
+    esperar a las anteriores (como mucho `jobs` a la vez; $env:RELAY_JOBS lo cambia).
+    Mientras hay ejecuciones en curso pregunta al servidor cada segundo para ir mandando su
+    salida. Ctrl+C las detiene (código 130), manda lo que tengan y cierra el watch."""
     url = _url(base, f"/r/{slug}.ps1", c=key, i=0 if direct else 1, l=_lang_param(lang))
     how = tr("watch.how_direct" if direct else "watch.how_ask", lang)
+    ask = "" if direct else """\
+    $global:RELAY_ASK_ONLY = $true; $global:RELAY_ANSWER = $false
+    Invoke-Expression $relay_s
+    if (-not $global:RELAY_ANSWER) { continue }
+"""
     return f"""\
 # Relay watch{" directo" if direct else ""} - canal {slug}
 & {{
+$ProgressPreference = 'SilentlyContinue'
 $relay_rev = 0
+$relay_jobs = New-Object System.Collections.ArrayList
+$relay_max = {jobs}
+if ($env:RELAY_JOBS -match '^[1-9][0-9]*$') {{ $relay_max = [int]$env:RELAY_JOBS }}
+$relay_tick = {{
+  foreach ($relay_j in @($relay_jobs)) {{
+    $null = & $relay_j.pump $relay_j $false
+    if ($relay_j.h.IsCompleted) {{ & $relay_j.finish $relay_j; $relay_jobs.Remove($relay_j) }}
+  }}
+}}
 Write-Host {_ps(tr("watch.start", lang, slug=slug, how=how))} -ForegroundColor Cyan
+try {{
 while ($true) {{
-  try {{ $relay_r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri ('{url}&after=' + $relay_rev + '&wait=55') }}
+  & $relay_tick
+  $relay_w = 55; if ($relay_jobs.Count) {{ $relay_w = 1 }}
+  try {{ $relay_r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri ('{url}&after=' + $relay_rev + '&wait=' + $relay_w) }}
   catch {{
     $relay_sc = 0; try {{ $relay_sc = [int]$_.Exception.Response.StatusCode }} catch {{ }}
     if ($relay_sc -eq 404) {{ Write-Warning {_ps(tr("watch.gone", lang, slug=slug))}; break }}
@@ -1417,7 +1679,20 @@ while ($true) {{
   }}
   $relay_nr = @($relay_r.Headers['X-Rev'])[0]
   if ($relay_nr) {{ $relay_rev = [int]$relay_nr }}
-  if ($relay_r.StatusCode -eq 200 -and $relay_r.Content) {{ Invoke-Expression ([string]$relay_r.Content) }}
+  if ($relay_r.StatusCode -eq 200 -and $relay_r.Content) {{
+    $relay_s = [string]$relay_r.Content
+{ask}    $relay_said = $false
+    while ($relay_jobs.Count -ge $relay_max) {{
+      if (-not $relay_said) {{ Write-Host ({_ps(tr("watch.full", lang, n="{0}"))} -f $relay_max) -ForegroundColor DarkGray }}
+      $relay_said = $true; Start-Sleep -Milliseconds 300; & $relay_tick
+    }}
+    $global:RELAY_NO_ASK = $true; $global:RELAY_ASYNC = $true; $global:RELAY_TAG = 'rev ' + $relay_rev
+    Invoke-Expression $relay_s
+    if ($global:RELAY_JOB) {{ $null = $relay_jobs.Add($global:RELAY_JOB); $global:RELAY_JOB = $null }}
+  }}
+}}
+}} finally {{
+  foreach ($relay_j in @($relay_jobs)) {{ & $relay_j.finish $relay_j }}
 }}
 }}
 """
@@ -1457,7 +1732,12 @@ def runner(name):
         if after is not None and p["rev"] <= after:
             return text("", 204, X_Rev=p["rev"])
         shell = RUN_EXT[ext] if ext else detect_shell(p)
-        rev = want_rev if want_rev is not None else p["rev"]
+        if want_rev is not None:
+            rev = want_rev
+        elif after is not None:              # watch: la siguiente que toca, sin saltarse las
+            rev = next_rev(p, after)         # que pidió `relay run`
+        else:
+            rev = p["rev"]
         content = content_at_rev(p, rev)
     if content is None:
         raise ApiError(404, "err.rev_gone", rev=rev)
@@ -1479,10 +1759,11 @@ def watcher(name):
         shell = RUN_EXT.get(ext) if ext else detect_shell(p)
     direct = request.args.get("direct", "") in ("1", "true", "s", "y")
     sudo = request.args.get("sudo", "") in ("1", "true", "s", "y")
+    jobs = int_arg("j", 4, 16) or 4          # ejecuciones a la vez en el watch
     if shell == "bash":
-        return text(render_watch_sh(slug, base_url(), key, direct, req_lang(), sudo))
+        return text(render_watch_sh(slug, base_url(), key, direct, req_lang(), sudo, jobs))
     if shell == "powershell":
-        return text(render_watch_ps(slug, base_url(), key, direct, req_lang()))
+        return text(render_watch_ps(slug, base_url(), key, direct, req_lang(), jobs))
     raise ApiError(400, "err.watch_shell")
 
 
@@ -1504,39 +1785,182 @@ def _num(v: str | None, cast):
         return None
 
 
-@app.post("/o/<slug>", access="public")     # los runners: con la clave del canal (o el token)
+# Una ejecución nace al empezar (POST /o/<slug>/start), recibe su salida a trozos
+# (POST /o/<slug>/<id>?off=N, por orden de bytes: lo repetido se ignora, así que reintentar
+# es seguro) y termina con el último trozo (&end=1&x=CÓDIGO). Los runners viejos y cmd
+# mandan todo de una vez al final (POST /o/<slug>) y siguen funcionando.
+
+LIVE: dict = {}                     # (slug, id) → bytearray: la cola de la salida, en bytes
+_runs_v = {"n": _RUNS_V0}           # versión global de las ejecuciones (cambia con cada trozo)
+
+
+def _bump_v(run: dict) -> None:
+    _runs_v["n"] += 1
+    run["v"] = _runs_v["n"]
+
+
+def _trim(buf: bytearray) -> bool:
+    """Deja como mucho MAX_OUTPUT bytes (la cola), sin empezar a mitad de un carácter UTF-8."""
+    if len(buf) <= MAX_OUTPUT:
+        return False
+    del buf[:-MAX_OUTPUT]
+    i = 0
+    while i < 3 and i < len(buf) and (buf[i] & 0xC0) == 0x80:
+        i += 1
+    del buf[:i]
+    return True
+
+
+def run_bytes(slug: str, run: dict) -> tuple:
+    """(bytes de la cola guardada, desplazamiento del primero, tamaño total)."""
+    buf = LIVE.get((slug, run["id"]))
+    data = bytes(buf) if buf is not None else run["output"].encode()
+    size = run.get("size", len(data))
+    return data, max(0, size - len(data)), size
+
+
+def _meta_fields() -> dict:
+    return {"host": _meta("X-Host", "h") or request.remote_addr,
+            "user": _meta("X-User", "u"), "shell": _meta("X-Shell", "s", 60),
+            "ip": request.remote_addr}
+
+
+def _add_run(slug: str, p: dict, run: dict) -> dict:
+    p["run_seq"] += 1
+    run.update(id=p["run_seq"], at=now(), seen=time.time())
+    _bump_v(run)
+    runs = store.db["runs"].setdefault(slug, [])
+    runs.append(run)
+    for old in runs[:-MAX_RUNS]:
+        LIVE.pop((slug, old["id"]), None)
+    del runs[:-MAX_RUNS]
+    return run
+
+
+def drop_runs(slug: str) -> list:
+    """Borra las ejecuciones de un canal (y sus colas en memoria)."""
+    runs = store.db["runs"].pop(slug, [])
+    for r in runs:
+        LIVE.pop((slug, r["id"]), None)
+    return runs
+
+
+def reap(slug: str) -> None:
+    """Las ejecuciones en curso de las que no se sabe nada desde hace RUN_STALE s (la otra PC
+    se apagó, perdió la red…) se dan por terminadas, sin código de salida."""
+    t = time.time()
+    for r in store.runs(slug):
+        if r.get("running") and t - r.get("seen", 0) > RUN_STALE:
+            r.update(running=False, lost=True)
+            _bump_v(r)
+
+
+@app.post("/o/<slug>", access="public")     # runners viejos y cmd: todo al final
 def post_output(slug):
     check_slug(slug)
     with store.lock:
         keyed(slug)                          # sin clave no se lee el cuerpo
-    raw = request.get_data(cache=False)
-    truncated = len(raw) > MAX_OUTPUT
-    if truncated:
-        raw = raw[-MAX_OUTPUT:]
-    output = raw.decode("utf-8", "replace")
+    buf = bytearray(request.get_data(cache=False))
+    size = len(buf)
+    truncated = _trim(buf)
     with store.lock:
         p = keyed(slug)
-        p["run_seq"] += 1
-        run = {
-            "id": p["run_seq"], "at": now(),
-            "host": _meta("X-Host", "h") or request.remote_addr,
-            "user": _meta("X-User", "u"), "shell": _meta("X-Shell", "s", 60),
-            "ip": request.remote_addr,
+        run = _add_run(slug, p, {
+            **_meta_fields(),
             "exit": _num(_meta("X-Exit", "x"), int),
             "duration": _num(_meta("X-Duration", "d"), float),
             "rev": _num(request.args.get("rev"), int),
-            "output": output, "truncated": truncated,
-        }
-        runs = store.db["runs"].setdefault(slug, [])
-        runs.append(run)
-        del runs[:-MAX_RUNS]
+            "output": buf.decode("utf-8", "replace"), "truncated": truncated,
+            "running": False, "size": size})
         store.save()
     return text(f"ok #{run['id']}\n")
 
 
+@app.post("/o/<slug>/start", access="public")
+def start_output(slug):
+    """Empieza una ejecución en vivo. Devuelve su id (cuerpo y X-Run) y X-Max-Output."""
+    check_slug(slug)
+    with store.lock:
+        p = keyed(slug)
+        run = _add_run(slug, p, {
+            **_meta_fields(), "exit": None, "duration": None,
+            "rev": _num(request.args.get("rev"), int),
+            "output": "", "truncated": False, "running": True, "size": 0})
+        LIVE[(slug, run["id"])] = bytearray()
+        store.save()
+    return text(f"{run['id']}\n", X_Run=run["id"], X_Max_Output=MAX_OUTPUT)
+
+
+@app.post("/o/<slug>/<rid>", access="public")
+def append_output(slug, rid):
+    """Un trozo de salida desde el byte `off`. Lo que el servidor ya tiene se descarta (los
+    reintentos no duplican); si falta algo antes de `off`, 409 con X-Offset para reenviar
+    desde ahí, salvo con skip=1 (el cliente se salta una salida enorme: solo vale la cola).
+    end=1 la termina (x=código, d=duración); repetir el final no cambia nada."""
+    check_slug(slug)
+    rid_n = _num(rid, int)
+    if rid_n is None:
+        raise ApiError(404, "err.not_found")
+    with store.lock:
+        keyed(slug)                          # sin clave no se lee el cuerpo
+    data = request.get_data(cache=False)
+    off = int_arg("off") or 0
+    end = request.args.get("end") in ("1", "true")
+    skip = request.args.get("skip") in ("1", "true")
+    with store.lock:
+        keyed(slug)
+        run = next((r for r in store.runs(slug) if r["id"] == rid_n), None)
+        if run is None:
+            raise ApiError(404, "err.no_run", id=rid_n)
+        if not run.get("running"):
+            if run.get("lost"):
+                return text("lost\n", 410, X_Offset=run.get("size", 0))
+            return text("done\n", X_Offset=run.get("size", 0))
+        key = (slug, rid_n)
+        buf = LIVE.get(key)
+        if buf is None:                      # el servidor se reinició a mitad
+            buf = LIVE[key] = bytearray(run["output"].encode())
+        size = run.get("size", 0)
+        if off > size:
+            if not skip:
+                return text("gap\n", 409, X_Offset=size)
+            buf.clear()
+            run["truncated"] = True
+            size = off
+        elif off < size:
+            data = data[size - off:]
+        if data:
+            buf += data
+            size += len(data)
+            if _trim(buf):
+                run["truncated"] = True
+            run["output"] = buf.decode("utf-8", "replace")
+        run["size"] = size
+        run["seen"] = time.time()
+        if end:
+            run.update(running=False, exit=_num(_meta("X-Exit", "x"), int),
+                       duration=_num(_meta("X-Duration", "d"), float))
+        if data or end:
+            _bump_v(run)
+        if end or time.time() - run.get("saved", 0) > 10:
+            run["saved"] = time.time()
+            store.save()                     # también despierta a quien espera
+        else:
+            store.cond.notify_all()
+    return text("ok\n", X_Offset=size)
+
+
 def _run_headers(run: dict) -> dict:
     return {"X_Run": run["id"], "X_Exit": "" if run["exit"] is None else run["exit"],
-            "X_Rev": run["rev"] or "", "X_Host": (run["host"] or "").encode().decode("latin-1")}
+            "X_Rev": run["rev"] or "", "X_Host": (run["host"] or "").encode().decode("latin-1"),
+            "X_Running": 1 if run.get("running") else 0, "X_Lost": 1 if run.get("lost") else 0}
+
+
+def _bytes_response(body: bytes, **headers) -> Response:
+    resp = Response(body, headers={"Cache-Control": "no-store"})
+    for k, v in headers.items():
+        resp.headers[k.replace("_", "-")] = str(v)
+    return resp
 
 
 @app.get("/o/<slug>")
@@ -1547,22 +1971,31 @@ def get_output(slug):
     ?after=ID solo ejecuciones con id > ID (devuelve la más antigua de ellas)
     ?rev=R    solo ejecuciones de la revisión R o posterior (útil para agentes:
               escribir rev R en /p/<slug> y luego esperar su salida)
+    ?exact=1  con rev: solo la revisión R (varios `relay run` a la vez, cada uno la suya)
+    ?live=1   incluye las ejecuciones en curso (X-Running: 1; X-Offset: bytes hasta ahora,
+              para seguirla con GET /o/<slug>/<id>?from=X-Offset). Sin live, solo las
+              terminadas, como siempre.
     """
     check_slug(slug)
     wait    = int_arg("wait", 0, OUTPUT_MAX_WAIT)
     after   = int_arg("after")
     min_rev = int_arg("rev")
+    exact   = request.args.get("exact") in ("1", "true")
+    live    = request.args.get("live") in ("1", "true")
 
     def matching():
         rs = store.runs(slug)
+        if not live:
+            rs = [r for r in rs if not r.get("running")]
         if after is not None:
             rs = [r for r in rs if r["id"] > after]
         if min_rev is not None:
-            rs = [r for r in rs if (r["rev"] or 0) >= min_rev]
+            rs = [r for r in rs if ((r["rev"] or 0) == min_rev if exact else (r["rev"] or 0) >= min_rev)]
         return rs
 
     with store.lock:
         store.get(slug)
+        reap(slug)
         if wait:
             if after is None and min_rev is None:
                 runs = store.runs(slug)
@@ -1573,7 +2006,43 @@ def get_output(slug):
         if not runs:
             return text(tr("txt.no_outputs") + "\n", 204 if wait else 404)
         run = runs[0] if (after is not None or min_rev is not None) else runs[-1]
-    return text(run["output"], **_run_headers(run))
+        data, start, size = run_bytes(slug, run)
+    return _bytes_response(data, X_Offset=size, X_Start=start, **_run_headers(run))
+
+
+@app.get("/o/<slug>/<rid>")
+def follow_output(slug, rid):
+    """Seguir una ejecución: los bytes desde ?from=N (X-Offset: hasta dónde llega ahora;
+    X-Running: 0 cuando terminó, con X-Exit). ?wait=S espera hasta S s a que llegue algo o
+    termine. Si `from` ya salió de la cola guardada (MAX_OUTPUT), empieza en lo más antiguo
+    que queda (X-Start)."""
+    check_slug(slug)
+    if rid == "list":                        # /o/<slug>/list (va antes en el enrutador)
+        return list_output(slug)
+    rid_n = _num(rid, int)
+    if rid_n is None:
+        raise ApiError(404, "err.not_found")
+    off  = int_arg("from") or 0
+    wait = int_arg("wait", 0, OUTPUT_MAX_WAIT)
+
+    def find():
+        return next((r for r in store.runs(slug) if r["id"] == rid_n), None)
+
+    with store.lock:
+        store.get(slug)
+        reap(slug)
+        run = find()
+        if run is None:
+            raise ApiError(404, "err.no_run", id=rid_n)
+
+        def ready():
+            reap(slug)
+            return find() is not run or not run.get("running") or run.get("size", 0) > off
+        if wait:
+            store.cond.wait_for(ready, wait)
+        data, start, size = run_bytes(slug, run)
+    off = min(max(off, start), size)
+    return _bytes_response(data[off - start:], X_Offset=size, X_Start=start, **_run_headers(run))
 
 
 @app.get("/o/<slug>/list")
@@ -1586,7 +2055,7 @@ def list_output(slug):
         return text(tr("txt.no_outputs") + "\n")
     lines = [f"{'#':<5} {'EXIT':<5} {'REV':<5} {'HOST':<20} {'DATE':<17} BYTES", "─" * 64]
     for r in runs:
-        ex = "?" if r["exit"] is None else str(r["exit"])
+        ex = "..." if r.get("running") else ("?" if r["exit"] is None else str(r["exit"]))
         lines.append(f"{r['id']:<5} {ex:<5} {str(r['rev'] or '?'):<5} {(r['host'] or '')[:20]:<20} "
                      f"{r['at'][:16].replace('T', ' '):<17} {len(r['output'].encode())}")
     return text("\n".join(lines) + "\n")
@@ -1597,7 +2066,7 @@ def clear_output(slug):
     check_slug(slug)
     with store.lock:
         store.get(slug)
-        store.db["runs"].pop(slug, None)
+        drop_runs(slug)
         store.save()
     return text(tr("txt.outputs_cleared", slug=slug) + "\n")
 
@@ -1679,6 +2148,9 @@ def update_paste(pid):
             p["id"] = slug
             if pid in store.db["runs"]:
                 store.db["runs"][slug] = store.db["runs"].pop(pid)
+                for r in store.db["runs"][slug]:       # las colas en vivo, al nombre nuevo
+                    if (pid, r["id"]) in LIVE:
+                        LIVE[(slug, r["id"])] = LIVE.pop((pid, r["id"]))
             changed = True
         if changed:
             p["updated"] = now()
@@ -1691,7 +2163,7 @@ def delete_paste(pid):
     with store.lock:
         store.get(pid)
         del store.pastes[pid]
-        store.db["runs"].pop(pid, None)
+        drop_runs(pid)
         store.save()
     return jsonify(ok=True)
 
@@ -1707,25 +2179,46 @@ def purge_history(pid):
 
 @app.get("/api/pastes/<pid>/runs")
 def api_runs(pid):
+    """Ejecuciones, la más nueva primero. ?since=V: solo las que cambiaron después de la
+    versión V (también las que siguen en curso y reciben salida), con `ids` (las que existen)
+    y `v` (la versión actual); con ?wait=S espera hasta S s a que cambie algo. ?after=ID
+    (clientes viejos): solo las de id > ID."""
     after = int_arg("after")
+    since = int_arg("since")
     wait  = int_arg("wait", 0, API_MAX_WAIT)
     with store.lock:
         store.get(pid)
-        if after is not None and wait:
+        reap(pid)
+        if since is not None:
+            def changed():
+                reap(pid)
+                return pid not in store.pastes or any(r.get("v", 0) > since for r in store.runs(pid))
+            if wait:
+                store.cond.wait_for(changed, wait)
+            p = store.get(pid)
+            runs = store.runs(pid)
+            return jsonify(runs=[public_run(r) for r in reversed(runs) if r.get("v", 0) > since],
+                           ids=[r["id"] for r in reversed(runs)], v=_runs_v["n"], rev=p["rev"])
+        if after is not None and wait:       # clientes viejos: solo las terminadas, como antes
             store.cond.wait_for(lambda: pid not in store.pastes or any(
-                r["id"] > after for r in store.runs(pid)), wait)
+                r["id"] > after and not r.get("running") for r in store.runs(pid)), wait)
         p = store.get(pid)
         runs = store.runs(pid)
         if after is not None:
-            runs = [r for r in runs if r["id"] > after]
-        return jsonify(runs=list(reversed(runs)), rev=p["rev"])
+            runs = [r for r in runs if r["id"] > after and not r.get("running")]
+        return jsonify(runs=[public_run(r) for r in reversed(runs)], v=_runs_v["n"], rev=p["rev"])
+
+
+def public_run(r: dict) -> dict:
+    """Una ejecución para la API, sin los campos internos."""
+    return {k: v for k, v in r.items() if k not in ("seen", "saved")}
 
 
 @app.delete("/api/pastes/<pid>/runs")
 def api_clear_runs(pid):
     with store.lock:
         store.get(pid)
-        store.db["runs"].pop(pid, None)
+        drop_runs(pid)
         store.save()
     return jsonify(ok=True)
 
@@ -1978,8 +2471,11 @@ def curl_put(slug):
         if p is None:
             p = store.pastes[slug] = new_paste(slug, slug, lang or "plain", content, shell or "auto")
         else:
-            if not set_content(p, content) and request.args.get("bump") in ("1", "true"):
-                p["rev"] += 1
+            bump = request.args.get("bump") in ("1", "true")
+            if not set_content(p, content) and bump:
+                _bump_same(p)
+            if bump:                         # `relay run`: que todo watch ejecute ESTA revisión
+                p["queue"] = (p.get("queue", []) + [p["rev"]])[-MAX_QUEUE:]
             p["lang"] = lang or p["lang"]
             p["shell"] = shell or p["shell"]
             p["updated"] = now()
@@ -1997,7 +2493,7 @@ def curl_delete(slug):
     with store.lock:
         store.get(slug)
         del store.pastes[slug]
-        store.db["runs"].pop(slug, None)
+        drop_runs(slug)
         store.save()
     return text(tr("txt.deleted", slug=slug) + "\n")
 

@@ -218,7 +218,7 @@ def wait_runs(srv, slug, n, timeout=20):
     deadline = time.time() + timeout
     while time.time() < deadline:
         runs = http(srv, "GET", f"/api/pastes/{slug}/runs").json()["runs"]
-        if len(runs) >= n:
+        if len(runs) >= n and not any(r.get("running") for r in runs):   # n, y terminadas
             return runs
         time.sleep(0.2)
     raise AssertionError(f"{slug}: se esperaban {n} runs")
@@ -971,6 +971,23 @@ def t14_web(srv, tmp):
                        "Personas con acceso", "Aceptar"):
             ok(needle in dom, f"en español, la página no muestra {needle!r}")
         eq(owner.errors(), [], "errores de consola (español)")
+        # Una ejecución en vivo: aparece «en curso», su salida crece sola y al final, el resultado.
+        def until(expr, what, timeout=10):
+            deadline = time.time() + timeout
+            while not owner.eval(expr) and time.time() < deadline:
+                time.sleep(0.2)
+            ok(owner.eval(expr), what)
+        rid = _start(srv, "web", key)
+        _chunk(srv, "web", key, rid, 0, b"parcial-1\n")
+        until("!!document.querySelector('.run-item .exit-run')", "la web no muestra la ejecución en curso")
+        pre = f"(document.querySelector('pre.run-out[data-run=\"{rid}\"]') || {{}}).textContent || ''"
+        until(f"{pre}.includes('parcial-1')", "la web no muestra la salida parcial")
+        _chunk(srv, "web", key, rid, 10, b"parcial-2\n")
+        until(f"{pre}.includes('parcial-2')", "la salida no creció sola")
+        _chunk(srv, "web", key, rid, 20, b"", end=1, x=0)
+        until("!document.querySelector('.exit-run') && !!document.querySelector('.run-item.latest .exit-ok')",
+              "al terminar no se ve el resultado")
+        eq(owner.errors(), [], "errores de consola (en vivo)")
         # /ver con la cookie del dueño: solo lectura
         dom = owner.open(f"{srv.base}/ver", "document.querySelector('.run-item') && document.querySelector('.ro-badge')")
         eq(owner.errors(), [], "errores de consola (/ver)")
@@ -1353,6 +1370,247 @@ def t18_mobile(srv, tmp):
         browser.close()
 
 
+# ── 20-22: salida en vivo y concurrencia en un canal ──────────────────────────
+
+def _chunk(srv, slug, key, rid, off, data=b"", **kw):
+    q = f"/o/{slug}/{rid}?c={key}&off={off}" + "".join(f"&{k}={v}" for k, v in kw.items())
+    return http(srv, "POST", q, data, auth=False)
+
+
+def _start(srv, slug, key, rev=1):
+    r = http(srv, "POST", f"/o/{slug}/start?c={key}&rev={rev}&h=pc-prueba&u=yo", auth=False)
+    eq(r.status, 200, f"start: {r.text}")
+    return int(r.text)
+
+
+def t20_salida_en_vivo(srv, tmp):
+    """Protocolo de la salida en vivo contra un modelo: con trozos al azar (cortando
+    caracteres UTF-8), reintentos, duplicados y reenvíos tardíos, lo que guarda el servidor
+    es siempre el flujo original hasta el último byte contiguo; los huecos dan 409; el final
+    es idempotente; la cola respeta MAX_OUTPUT; las ejecuciones sin noticias se pierden."""
+    import random
+    create(srv, "live", "echo x")
+    key = key_of(srv, "live")
+    rng = random.Random(20)                 # semilla fija: CI determinista
+    atoms = ["a", "é", "✓", "日本", "\n", "línea ", "\r\n", "x" * 37, "🙂"]
+    for case in range(40):
+        stream = "".join(rng.choice(atoms) for _ in range(rng.randint(0, 60))).encode()
+        rid = _start(srv, "live", key)
+        cuts = sorted({rng.randint(0, len(stream)) for _ in range(rng.randint(0, 9))})
+        bounds = [0] + cuts + [len(stream)]
+        pieces = [(bounds[i], stream[bounds[i]:bounds[i + 1]]) for i in range(len(bounds) - 1)]
+        have, sent = 0, []
+        for off, data in pieces:
+            for _ in range(rng.randint(1, 2)):          # reintento: el mismo trozo otra vez
+                r = _chunk(srv, "live", key, rid, off, data)
+                eq(r.status, 200, f"caso {case}: trozo")
+                have = max(have, off + len(data))
+                eq(int(r.headers["X-Offset"]), have, f"caso {case}: X-Offset")
+            sent.append((off, data))
+            if rng.random() < 0.35:                     # un reenvío tardío de algo ya guardado
+                o, d = rng.choice(sent)
+                eq(int(_chunk(srv, "live", key, rid, o, d).headers["X-Offset"]), have, "reenvío tardío")
+            got = http(srv, "GET", f"/o/live/{rid}?from=0")
+            eq(got.body, stream[:have], f"caso {case}: lo guardado es el flujo, sin duplicar")
+            eq(got.headers["X-Running"], "1", "sigue en curso")
+            mid = rng.randint(0, have)
+            eq(http(srv, "GET", f"/o/live/{rid}?from={mid}").body, stream[mid:have], "desde un byte")
+        r = _chunk(srv, "live", key, rid, have + 5, b"zz")
+        eq((r.status, r.headers["X-Offset"]), (409, str(have)), f"caso {case}: hueco → 409")
+        r = _chunk(srv, "live", key, rid, have, b"", end=1, x=case % 4, d=1.5)
+        eq(r.status, 200, "final")
+        for extra in (b"despues", b""):                 # final repetido y trozos tardíos: nada
+            _chunk(srv, "live", key, rid, have, extra, end=1, x=99)
+            _chunk(srv, "live", key, rid, 0, stream)
+        r = http(srv, "GET", f"/o/live/{rid}")
+        eq((r.body, r.headers["X-Running"], r.headers["X-Exit"]), (stream, "0", str(case % 4)),
+           f"caso {case}: resultado final")
+    # Cola: la salida guardada no pasa de MAX_OUTPUT (sin cortar un carácter), el total sí.
+    rid = _start(srv, "live", key)
+    big = ("ñ" * 100_000 + "\nfin\n").encode()        # ~200 KB × 3 > 256 KB
+    off = 0
+    for _ in range(3):
+        _chunk(srv, "live", key, rid, off, big)
+        off += len(big)
+    _chunk(srv, "live", key, rid, off, b"", end=1, x=0)
+    r = http(srv, "GET", f"/o/live/{rid}?from=0")
+    tail = r.body
+    ok(len(tail) <= 256 * 1024 and tail.endswith(b"\nfin\n"), f"cola: {len(tail)} bytes")
+    eq(int(r.headers["X-Start"]) + len(tail), off, "X-Start + cola = total")
+    tail.decode("utf-8")                                # no empieza a mitad de una ñ
+    run = next(x for x in http(srv, "GET", "/api/pastes/live/runs").json()["runs"] if x["id"] == rid)
+    ok(run["truncated"] and run["size"] == off, "truncated y size")
+    # skip: el cliente se salta una salida enorme (solo vale la cola).
+    rid = _start(srv, "live", key)
+    eq(_chunk(srv, "live", key, rid, 1000, b"cola", skip=1).headers["X-Offset"], "1004", "skip")
+    # Sin ?live, /o solo da ejecuciones terminadas (clientes viejos); con live, también en curso.
+    eq(http(srv, "GET", "/o/live").headers["X-Running"], "0", "/o sin live: terminada")
+    eq(http(srv, "GET", "/o/live?live=1").headers["X-Run"], str(rid), "/o?live=1: la en curso")
+    # Seguir: el long-poll despierta con el siguiente trozo.
+    got = {}
+    t = threading.Thread(target=lambda: got.update(r=http(srv, "GET", f"/o/live/{rid}?from=1004&wait=10")))
+    t.start()
+    time.sleep(0.4)
+    ok(t.is_alive(), "el seguimiento espera")
+    t0 = time.time()
+    _chunk(srv, "live", key, rid, 1004, b"+nuevo")
+    t.join(5)
+    eq(got["r"].body, b"+nuevo", "lo nuevo")
+    ok(time.time() - t0 < 2, "despierta enseguida")
+    # API para la web: ?since=V devuelve la que cambió (con su salida) y la versión nueva.
+    v = http(srv, "GET", "/api/pastes/live/runs").json()["v"]
+    _chunk(srv, "live", key, rid, 1010, b"!")
+    d = http(srv, "GET", f"/api/pastes/live/runs?since={v}&wait=2").json()
+    eq([(x["id"], x["running"], x["output"].endswith("+nuevo!")) for x in d["runs"]], [(rid, True, True)], "since")
+    ok(d["v"] > v and rid in d["ids"], "v e ids")
+    # Revisión exacta: con dos ejecuciones de revisiones distintas, cada una la suya.
+    create(srv, "ex", "echo x")
+    kx = key_of(srv, "ex")
+    for rev in (7, 5):
+        http(srv, "POST", f"/o/ex?c={kx}&rev={rev}&x=0", f"salida rev {rev}\n", auth=False)
+    eq(http(srv, "GET", "/o/ex?rev=5&exact=1&after=0").text, "salida rev 5\n", "exact")
+    eq(http(srv, "GET", "/o/ex?rev=5&after=0").text, "salida rev 7\n", "sin exact: rev 5 o posterior")
+    # Ejecuciones perdidas: sin noticias durante RELAY_RUN_STALE s.
+    s2 = Server(os.path.join(tmp, "t20-stale.json"), env_extra={"RELAY_RUN_STALE": "1"})
+    try:
+        create(s2, "st", "echo x")
+        k2 = key_of(s2, "st")
+        rid = _start(s2, "st", k2)
+        _chunk(s2, "st", k2, rid, 0, b"algo")
+        time.sleep(2.2)
+        run = http(s2, "GET", "/api/pastes/st/runs").json()["runs"][0]
+        eq((run["running"], run.get("lost"), run["exit"], run["output"]), (False, True, None, "algo"), "perdida")
+        eq(_chunk(s2, "st", k2, rid, 4, b"tarde").status, 410, "trozo de una perdida")
+    finally:
+        s2.stop()
+
+
+def _relay_env(srv, **extra):
+    return dict(os.environ, RELAY_URL=srv.base, RELAY_TOKEN=TOKEN, RELAY_LANG="es", **extra)
+
+
+def _relay_run(srv, slug, cmd, timeout=60):
+    """`relay run` en segundo plano; devuelve el proceso (stdout = la salida remota)."""
+    p = subprocess.Popen([os.path.join(ROOT, "bin", "relay"), "run", slug, "--timeout", str(timeout)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=_relay_env(srv))
+    p.stdin.write(cmd.encode())
+    p.stdin.close()
+    return p
+
+
+def _running(srv, slug):
+    return [r for r in http(srv, "GET", f"/api/pastes/{slug}/runs").json()["runs"] if r.get("running")]
+
+
+def _until(cond, timeout, what):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cond():
+            return
+        time.sleep(0.1)
+    raise AssertionError(what)
+
+
+def t21_concurrencia_canal(srv, tmp):
+    """Un watch no se atasca con un comando largo: las versiones siguientes empiezan y
+    terminan antes, cada una con su salida (nunca mezcladas); no se salta ninguna revisión
+    de `relay run` aunque lleguen seguidas; RELAY_JOBS limita cuántas a la vez; Ctrl+C las
+    interrumpe con código 130 y su salida llega."""
+    create(srv, "cc", "echo inicial")
+    w = Watcher(srv, "cc", direct=True)
+    try:
+        wait_runs(srv, "cc", 1)
+        a = _relay_run(srv, "cc", "echo A1; sleep 5; echo A2; exit 4")
+        _until(lambda: _running(srv, "cc"), 15, "A no empezó")
+        t0 = time.time()
+        b = _relay_run(srv, "cc", "for i in 1 2 3; do echo B$i; done; exit 3")
+        out_b, _ = b.communicate(timeout=30)
+        ok(time.time() - t0 < 4, f"B esperó a A ({time.time() - t0:.1f}s): el watch se atascó")
+        ok(a.poll() is None, "A debería seguir en curso mientras B termina")
+        eq((b.returncode, out_b), (3, b"B1\nB2\nB3\n"), "B: su salida y su código")
+        out_a, _ = a.communicate(timeout=30)
+        eq((a.returncode, out_a), (4, b"A1\nA2\n"), "A: su salida y su código, sin mezclar")
+        # Varias a la vez, cada una con lo suyo (salidas largas que se intercalan en el tiempo).
+        ps = [_relay_run(srv, "cc", f"for i in $(seq 1 30); do echo p{n}-$i; sleep 0.0{n}; done; exit {n}")
+              for n in (1, 2, 3)]
+        for n, p in zip((1, 2, 3), ps):
+            out, _ = p.communicate(timeout=60)
+            eq((p.returncode, out.decode()), (n, "".join(f"p{n}-{i}\n" for i in range(1, 31))), f"run {n}")
+        # Dos revisiones de `relay run` seguidas, antes de que el watch pregunte: las dos se ejecutan.
+        before = len(http(srv, "GET", "/api/pastes/cc/runs").json()["runs"])
+        r1 = http(srv, "POST", "/p/cc?bump=1", "echo cola-uno")
+        r2 = http(srv, "POST", "/p/cc?bump=1", "echo cola-dos")
+        runs = wait_runs(srv, "cc", min(before + 2, 10))
+        got = {r["rev"]: r["output"] for r in runs}
+        eq((got.get(int(r1.headers["X-Rev"])), got.get(int(r2.headers["X-Rev"]))),
+           ("cola-uno\n", "cola-dos\n"), "ninguna revisión de relay run se salta")
+    finally:
+        w.stop()
+    # RELAY_JOBS=1: de una en una (la rápida espera a la larga).
+    create(srv, "cj", "echo inicial")
+    w = Watcher(srv, "cj", direct=True, env=dict(os.environ, RELAY_JOBS="1"))
+    try:
+        wait_runs(srv, "cj", 1)
+        a = _relay_run(srv, "cj", "sleep 2; echo larga")
+        _until(lambda: _running(srv, "cj"), 15, "la larga no empezó")
+        b = _relay_run(srv, "cj", "echo rapida")
+        b.communicate(timeout=30)
+        ok(a.poll() is not None, "con RELAY_JOBS=1 la rápida no puede terminar antes que la larga")
+        w.wait_for("ya hay 1 ejecuciones en curso".encode(), 5)
+        a.communicate(timeout=30)
+    finally:
+        w.stop()
+    # Ctrl+C: interrumpe la ejecución en curso; su salida llega con 130; no queda nada vivo.
+    create(srv, "cx", "echo inicial")
+    w = Watcher(srv, "cx", direct=True)
+    try:
+        wait_runs(srv, "cx", 1)
+        http(srv, "POST", "/p/cx?bump=1", "echo antes-del-corte; sleep 37.5; echo nunca")
+        _until(lambda: any("antes-del-corte" in r["output"] for r in _running(srv, "cx")), 15, "no empezó")
+        w.proc.stdin.write(b"\x03")
+        w.proc.stdin.flush()
+        _until(lambda: not _running(srv, "cx"), 15, "la ejecución sigue en curso tras Ctrl+C")
+        run = http(srv, "GET", "/api/pastes/cx/runs").json()["runs"][0]
+        eq((run["exit"], run["output"]), (130, "antes-del-corte\n"), "interrumpida: 130 y su salida")
+        w.proc.wait(10)
+        left = subprocess.run(["pgrep", "-f", "sleep 37.5"], capture_output=True, text=True).stdout
+        eq(left.strip(), "", "nada vivo tras Ctrl+C")
+    finally:
+        w.stop()
+
+
+def t22_relay_run_en_vivo(srv, tmp):
+    """`relay run` imprime la salida según llega (antes de que termine) y sale con el código
+    remoto; con varias ejecuciones de otras revisiones por medio, espera la SUYA."""
+    create(srv, "rv", "echo inicial")
+    w = Watcher(srv, "rv", direct=True)
+    try:
+        wait_runs(srv, "rv", 1)
+        p = _relay_run(srv, "rv", "echo primera; sleep 4; echo segunda; exit 6")
+        line = p.stdout.readline()
+        t_line = time.time()
+        eq(line, b"primera\n", "primera línea")
+        rest = p.stdout.read()
+        p.wait(30)
+        ok(time.time() - t_line > 2.5, "la primera línea no llegó en vivo (llegó al final)")
+        eq((rest, p.returncode), (b"segunda\n", 6), "el resto y el código")
+    finally:
+        w.stop()
+    # Sin watch: llegan antes las salidas de una revisión posterior; `relay run` espera la suya.
+    create(srv, "rx", "echo x")
+    kx = key_of(srv, "rx")
+    p = _relay_run(srv, "rx", "echo mia", timeout=30)
+    _until(lambda: http(srv, "GET", "/p/rx").headers.get("X-Rev") == "2", 10, "relay run no escribió")
+    http(srv, "POST", "/p/rx?bump=1", "echo otra")             # rev 3, de otro
+    http(srv, "POST", f"/o/rx?c={kx}&rev=3&x=9", "salida de la rev 3\n", auth=False)
+    time.sleep(0.5)
+    ok(p.poll() is None, "relay run tomó la salida de otra revisión")
+    http(srv, "POST", f"/o/rx?c={kx}&rev=2&x=0", "salida de la rev 2\n", auth=False)
+    out, _ = p.communicate(timeout=20)
+    eq((out, p.returncode), (b"salida de la rev 2\n", 0), "la suya")
+
+
 TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("3", "espacio de nombres único", t3_espacio_unico), ("4", "id inmutable", t4_id_inmutable),
          ("5", "validación", t5_validacion), ("6", "historial", t6_historial),
@@ -1362,7 +1620,10 @@ TESTS = [("1", "migración", t1_migracion), ("2", "auth", t2_auth),
          ("13", "PowerShell", t13_powershell), ("14", "web (Chromium)", t14_web),
          ("15", "install.sh", t15_install), ("16", "idiomas (i18n)", t16_i18n),
          ("17", "datos fuera del código (RELAY_HOME / XDG)", t17_datos_fuera_del_codigo),
-         ("18", "editor móvil (Chromium)", t18_mobile), ("19", "túneles (tailscale / cloudflare)", t19_tuneles)]
+         ("18", "editor móvil (Chromium)", t18_mobile), ("19", "túneles (tailscale / cloudflare)", t19_tuneles),
+         ("20", "salida en vivo (protocolo)", t20_salida_en_vivo),
+         ("21", "concurrencia en un canal", t21_concurrencia_canal),
+         ("22", "relay run en vivo", t22_relay_run_en_vivo)]
 
 
 def main() -> int:

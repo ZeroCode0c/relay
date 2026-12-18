@@ -169,7 +169,7 @@ def wait_runs(relay, slug, n, timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
         runs = relay.runs(slug)
-        if len(runs) >= n:
+        if len(runs) >= n and not any(r.get("running") for r in runs):  # n, y terminadas
             return runs
         time.sleep(0.2)
     raise AssertionError(f"{slug}: se esperaban {n} ejecuciones, hay {len(relay.runs(slug))}")
@@ -252,6 +252,45 @@ def scenario(relay: Relay, name: str):
         ok("version-dos" in runs[0]["output"], "salida de la versión dos")
     finally:
         t.kill()
+
+    # 4) watch directo: un comando largo no bloquea el siguiente (cada uno con su salida y su
+    #    código, la del largo llega mientras corre) y Ctrl+C lo interrumpe: código 130, con
+    #    lo que llevaba.
+    say = (lambda x: f"echo {x}") if shell == "bash" else (lambda x: f"Write-Output {x}")
+    nap = (lambda n: f"sleep {n}") if shell == "bash" else (lambda n: f"Start-Sleep {n}")
+    relay.put(slug, say("inicial"), shell)
+    t = Term(image, wrap(relay.oneliner(slug, shell, "watch_direct")))
+    try:
+        t.expect("inicial", 60)
+        relay.put(slug, f"{say('larga-empieza')}; {nap(40)}; {say('nunca')}", shell)
+        wait_until(lambda: any("larga-empieza" in r["output"] for r in relay.runs(slug) if r.get("running")),
+                   30, "la larga no envió su salida mientras corre", t)
+        relay.put(slug, f"{say('rapida')}; exit 3", shell)
+        wait_until(lambda: any(r["output"].startswith("rapida") and r["exit"] == 3 and not r.get("running")
+                               for r in relay.runs(slug)), 30, "la rápida esperó a la larga", t)
+        ok(any(r.get("running") for r in relay.runs(slug)), "la larga debería seguir en curso")
+        t.send("\x03")
+        wait_until(lambda: not any(r.get("running") for r in relay.runs(slug)), 30,
+                   "Ctrl+C no terminó la larga", t)
+        larga = next(r for r in relay.runs(slug) if "larga-empieza" in r["output"])
+        ok(larga["exit"] == 130 and "nunca" not in larga["output"], f"larga tras Ctrl+C: {larga['exit']} {larga['output']!r}")
+        t.wait(30)
+    finally:
+        t.kill()
+
+
+def wait_until(cond, timeout, what, term=None):
+    """Espera a que se cumpla `cond`; mientras, lee la terminal (y contesta a sus preguntas,
+    como haría una de verdad: si no, PowerShell se queda esperando la respuesta)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cond():
+            return
+        if term:
+            term._read(0.2)
+        else:
+            time.sleep(0.2)
+    raise AssertionError(what)
 
 
 def main() -> int:

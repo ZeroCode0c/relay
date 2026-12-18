@@ -211,6 +211,7 @@ The data (`pastes.json`) and the token live next to `app.py`, wherever it's laun
 | `RELAY_TUNNEL` | — | `tailscale` or `cloudflare`: same as `--tunnel` (see [tunnels](#outside-your-network-tunnels---tunnel)) |
 | `RELAY_CLOUDFLARED` | `cloudflared` from the PATH (or `nix run`) | `cloudflared` command for `--tunnel cloudflare` |
 | `RELAY_TAILSCALE` | `tailscale` | `tailscale` command for `--tunnel tailscale` |
+| `RELAY_RUN_STALE` | `120` | Seconds without news from a running command before it's marked lost |
 | `RELAY_LANG` | the system's (`LANG`), else `en` | Server language: console, welcome channel and scripts for those who don't pick one |
 
 ## Web UI
@@ -270,15 +271,17 @@ What the downloaded script does:
 
 - It carries the command **embedded**: what you see in interactive mode is exactly what
   runs, even if you change the channel meanwhile.
-- It shows the output on screen and, when done, posts it to `/o/<channel>` (with the same
-  key) along with exit code, host, user, shell, duration and revision.
+- It shows the output on screen and **sends it live**: it opens a run on the server, posts
+  what's new every second while the command runs, and at the end the rest with exit code,
+  host, user, shell, duration and revision (all with the same key). The web UI, `relay run`
+  and `relay out -f` follow it as it arrives.
 - bash: runs with `bash -c` (or `$RELAY_SHELL`). Ctrl+C during the command stops it but
   still posts what there was (exit 130).
-- PowerShell: runs in a scriptblock; captures every stream (errors included). Exit =
-  `$LASTEXITCODE` of the last native command, or 1 if there were errors. **Don't use
-  `exit`** in the command: it would close your console.
+- PowerShell: runs in its own runspace; captures every stream (errors included). Exit =
+  the command's `exit N`, else `$LASTEXITCODE` of the last native command, else 1 if there
+  were errors. `exit` only ends the command, never your console.
 - cmd: the command is the body of a `.cmd` (use `%%i` in `for` and `exit /b N`, never
-  `exit`). The output is shown at the end.
+  `exit`). The output is shown and sent **at the end** (no live output for cmd).
 
 Details:
 - `/r/<channel>` without an extension uses the channel's saved shell or, if it's *auto*,
@@ -289,6 +292,24 @@ Details:
   yours differs from the server's).
 - Watch: if the channel is deleted or its key changes, it says so and exits instead of
   retrying.
+
+### Several commands at once (watch)
+
+A watch doesn't get stuck on a long command: each new version starts **in the background**
+as soon as it's confirmed (or straight away in direct watch), while the previous ones keep
+running. Each one is its own run with its own output, never mixed; on the other PC's
+terminal their lines are tagged `[rev N]`.
+
+- At most **4 at a time**; the next one starts when one finishes. Change it with
+  `RELAY_JOBS=N` on the other PC (`$env:RELAY_JOBS` in PowerShell) or `&j=N` (1-16) in the
+  watch URL.
+- The interactive watch still asks before **each** version, one question at a time.
+- Every version written by `relay run` (`?bump=1`) is run, in order, even if several arrive
+  before the watch asks again. Ordinary edits saved in a row still run only the latest.
+- **Ctrl+C** stops the watch and the commands still running: their output so far is sent
+  with exit 130.
+- Commands in the background don't have the keyboard (their stdin is `/dev/null`): a
+  command that waits for input won't get it.
 
 ### sudo on the other PC (watch sessions)
 
@@ -387,10 +408,26 @@ curl -H "$T" $H/p/notes --data-binary @file.txt       # create or overwrite
 cat s.ps1 | curl -H "$T" -H 'X-Shell: powershell' $H/p/s --data-binary @-
 curl -H "$T" $H/p/notes -X DELETE                     # delete
 
-curl -H "$T" $H/o/notes                    # last output (exit/host in X-* headers)
-curl -H "$T" "$H/o/notes?wait=120"         # wait for the next output
+curl -H "$T" $H/o/notes                    # last finished output (exit/host in X-* headers)
+curl -H "$T" "$H/o/notes?wait=120"         # wait for the next finished output
+curl -H "$T" "$H/o/notes?live=1"           # the latest run, even if still running
+curl -H "$T" "$H/o/notes/12?from=0&wait=30"   # follow run 12 from byte 0
 curl -H "$T" $H/o/notes/list               # run history
 ```
+
+Following a run: `X-Running` is `1` while it runs; `X-Offset` is how many bytes it has
+produced so far (ask again with `?from=X-Offset`); with `?wait=S` the request waits up to
+S s for something new. Only the last 256 KB of each output are kept: if `from` is older,
+it starts at `X-Start`. `?rev=R&exact=1` matches only runs of revision R. A run whose PC
+stops answering for `RELAY_RUN_STALE` seconds (120) is marked lost (`X-Lost: 1`, no exit
+code).
+
+How the runners send it (the same key as the one-liner, `?c=KEY`): `POST
+/o/<channel>/start?rev=R` opens a run and returns its id; `POST /o/<channel>/<id>?off=N`
+appends bytes from byte N: what the server already has is dropped, so retries never
+duplicate, and a gap answers 409 with `X-Offset`; `&end=1&x=CODE` closes it (repeating it
+changes nothing). One `POST /o/<channel>` with the whole output still works (cmd and old
+one-liners).
 
 > Use `--data-binary`, **not** `-d`: `-d @file` strips the newlines.
 
@@ -403,7 +440,8 @@ identical (re-runs in watch).
 ```bash
 relay serve                                         # start the server
 relay ls                                            # channels
-echo 'uname -a' | relay run laptop --timeout 300    # write, wait, print; remote exit code
+echo 'uname -a' | relay run laptop --timeout 300    # write, wait, print live; remote exit code
+relay out laptop -f                                 # follow the latest run while it runs
 relay oneliner laptop powershell watch              # one-liner to paste on the other PC
 relay oneliner laptop bash watch --base http://100.101.102.103:5000   # …reaching the server over a VPN
 relay access                                        # people with access and requests (admin)
@@ -413,9 +451,12 @@ relay invite Ana editor                             # personal invitation: print
 ```
 
 By default it talks to `http://localhost:5000` and reads the token from `.relay-token`;
-from another PC use `RELAY_URL` and `RELAY_TOKEN`. `relay run` waits for the output of
-**the revision it wrote** and exits with the remote exit code (124 if nobody ran it in
-time). Messages follow `RELAY_LANG` or your system language. `relay help` lists everything.
+from another PC use `RELAY_URL` and `RELAY_TOKEN`. `relay run` waits for the run of
+**the revision it wrote**, prints its output **as it arrives** and exits with the remote
+exit code (124 if nobody ran it in time, or if it's still running when `--timeout` ends).
+Several `relay run` on the same channel can overlap (e.g. an agent sending more than one
+command): with a watch on the other PC they run at the same time and each one gets its
+own output. Messages follow `RELAY_LANG` or your system language. `relay help` lists everything.
 
 ## Agent skill (Claude Code)
 
@@ -435,7 +476,7 @@ commands and reads the outputs, and you confirm each one. `install.sh` links it 
 | PUT | `/api/pastes/<id>` | Update any field; `slug` renames it (409 if taken) |
 | DELETE | `/api/pastes/<id>` | Delete (with its outputs) |
 | DELETE | `/api/pastes/<id>/history` | Purge history |
-| GET | `/api/pastes/<id>/runs?after=&wait=` | Outputs (long-poll ≤30 s) |
+| GET | `/api/pastes/<id>/runs?since=&wait=` | Outputs, newest first, including running ones (`running`, `lost`). With `since=V`: only those changed after version `V` (also running ones receiving output), plus `ids` and the new `v` (long-poll ≤30 s). `after=ID` (old clients): finished ones with a higher id |
 | DELETE | `/api/pastes/<id>/runs` | Delete outputs |
 | GET | `/api/pastes/<id>/oneliners?base=` | One-liners per shell and mode (carry the channel key); `base` = server address to use |
 | POST | `/api/pastes/<id>/key` | New key: invalidates previous one-liners |
@@ -549,9 +590,10 @@ python3 tests/smoke.py          # all of them; or just some: python3 tests/smoke
 ```
 
 Starts a temporary server (data in a temporary directory, never `pastes.json`) and tests
-the API, the runners, long-polling, bash end to end, watch mode, `relay run`, the tunnels
-(with fake `tailscale` and `cloudflared`), the web UI (headless Chromium), `install.sh`
-and the languages (complete catalogs, used keys, translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
+the API, the runners, long-polling, bash end to end, watch mode, `relay run`, live output
+and several commands at once, the tunnels (with fake `tailscale` and `cloudflared`), the
+web UI (headless Chromium), `install.sh` and the languages (complete catalogs, used keys,
+translated errors and scripts). The PowerShell one is skipped without `pwsh`; with Nix:
 `RELAY_SMOKE_PWSH='nix shell nixpkgs#powershell -c pwsh'`.
 
 Real networks and real clients (Linux; slower, so they're separate):
@@ -574,7 +616,7 @@ headers and its 524 cut-off). They run the real one-liners in the three modes (n
 
 ## Known limitations
 
-- The output is sent at the end of each run (no streaming).
+- cmd sends its output at the end (no live output); bash and PowerShell send it live.
 - The command has no TTY: programs that ask for a password or go full-screen don't work
   well. For `sudo`, use a watch session with sudo (see above).
 - Watch doesn't exist for cmd (use PowerShell).

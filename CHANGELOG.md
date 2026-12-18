@@ -8,6 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Live output: bash and PowerShell runners send the output while the command runs (a run
+  is opened with `POST /o/<channel>/start`, chunks go to `POST /o/<channel>/<id>?off=N`
+  and the last one carries the exit code). Appends are idempotent by byte offset, so
+  retries never duplicate, and they fit through the Cloudflare tunnel. The web UI shows
+  runs "running" and their output growing; `relay run` and `relay wait` print it as it
+  arrives; `relay out SLUG -f` follows the latest run. `GET /o/<channel>/<id>?from=N&wait=S`
+  follows a run; `/o/<channel>?live=1` includes running ones. Runs that stop answering are
+  marked lost after `RELAY_RUN_STALE` seconds (120). cmd still sends at the end.
+- Several commands at once in one channel: the watch one-liners (bash and PowerShell) run
+  each confirmed version in the background, so a long command doesn't block the next
+  ones; each has its own run and output. At most 4 at a time (`RELAY_JOBS` on the other
+  PC, or `&j=N`). Ctrl+C stops them and sends their output with exit 130.
+- Every revision written by `relay run` (`?bump=1`) is queued: a watch runs all of them in
+  order instead of skipping to the latest. `relay run` follows the exact revision it wrote
+  (`/o?rev=R&exact=1`), so overlapping calls each get their own output.
+- Smoke tests 20-22 (live output protocol against a model, concurrency in one channel,
+  `relay run` live), a live-output check in the web test, and live/concurrent steps in
+  `tests/netlab.py` (tailnet and the fake Cloudflare edge) and `tests/clients.py`.
+
 - Tunnels to reach PCs outside your network: `relay serve --tunnel tailscale` (secure:
   only this PC and your tailnet are served, the LAN and the internet are cut off; one-liners
   use the Tailscale IP) and `relay serve --tunnel cloudflare` (quick: a public

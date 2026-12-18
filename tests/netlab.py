@@ -371,7 +371,8 @@ def oneliner(lab, slug, mode="direct", shell="bash", base=None):
 
 
 def last_run(lab, slug):
-    runs = lab.api("GET", f"/api/pastes/{slug}/runs")["runs"]
+    """La última ejecución terminada (las en curso también aparecen en la lista)."""
+    runs = [r for r in lab.api("GET", f"/api/pastes/{slug}/runs")["runs"] if not r.get("running")]
     return runs[0] if runs else None
 
 
@@ -423,6 +424,35 @@ def cloudflared_pids() -> list:
         if len(argv) > 2 and argv[1].endswith(b"netlab.py") and argv[2] == b"cloudflared" and not zombie:
             out.append(int(pid))
     return out
+
+
+def live_and_concurrent(lab, node, url, slug, silence, env=None):
+    """Con un watch directo corriendo en la otra PC: un `relay run` largo, con silencios de
+    `silence` s, imprime en vivo (la primera línea llega antes de que termine) y otro rápido,
+    lanzado después, termina antes que él, cada uno con su salida y su código."""
+    env = dict(os.environ, RELAY_URL=url, RELAY_TOKEN=TOKEN, RELAY_LANG="es", **(env or {}))
+    relay = os.path.join(ROOT, "bin", "relay")
+    long = node.popen([relay, "run", slug, "--timeout", "90"], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    long.stdin.write(f"echo inicio; sleep {silence}; echo medio; sleep {silence}; echo fin; exit 2".encode())
+    long.stdin.close()
+    try:
+        eq(long.stdout.readline(), b"inicio\n", "primera línea del largo")
+        t_line = time.time()
+        ok(long.poll() is None, "relay run no imprime en vivo")
+        quick = node.run(relay, "run", slug, "--timeout", "60", input="echo rapida; exit 3",
+                         env=env, check=False, timeout=90)
+        eq((quick.returncode, quick.stdout), (3, "rapida\n"), f"el rápido: {quick.stderr[-300:]}")
+        ok(long.poll() is None, "el largo debería seguir en curso: el rápido no esperó")
+        rest = long.stdout.read()
+        err = long.stderr.read()
+        long.wait(90)
+        ok(time.time() - t_line > silence, "la primera línea del largo no llegó en vivo")
+        eq((long.returncode, rest), (2, b"medio\nfin\n"), f"el largo: {err[-300:]!r}")
+    finally:
+        if long.poll() is None:
+            long.kill()
+            long.wait()
 
 
 def s_lan(lab):
@@ -481,6 +511,7 @@ def s_ts(lab):
             w.wait_for("por la tailnet", 15)
             channel(lab, "ts1", "echo segunda-version")
             w.wait_for("segunda-version", 15)
+            live_and_concurrent(lab, lab.tailpc, "http://100.64.0.1:5000", "ts1", 2)
         finally:
             w.stop()
         # `relay` desde tailpc, contra el servidor por la tailnet.
@@ -530,6 +561,9 @@ def s_cf(lab):
                           input=f"sleep {edge_timeout * 2}; echo tarde", env_extra=curl_env)
             eq(r.returncode, 0, f"relay run por el túnel: {r.stderr}")
             ok("tarde" in r.stdout, f"salida de relay run: {r.stdout}")
+            # En vivo y a la vez, con silencios más largos que el corte del borde.
+            live_and_concurrent(lab, lab.netpc, url, "cf1", edge_timeout * 2,
+                                {"CURL_CA_BUNDLE": lab.cert, "SSL_CERT_FILE": lab.cert})
         finally:
             w.stop()
         cuts = open(lab.sock + ".524").read() if os.path.exists(lab.sock + ".524") else ""

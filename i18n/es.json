@@ -26,6 +26,7 @@
   "side.status_ok": "✓ Bien en {host} · {ago}",
   "side.status_bad": "✗ Falló (código {code}) en {host} · {ago}",
   "side.status_bad_nocode": "✗ Falló en {host} · {ago}",
+  "side.status_running": "● En curso en {host} · {ago}",
 
   "lan.title": "Abrir Relay desde otro equipo",
   "lan.help": "Clic para copiar la dirección.",
@@ -162,6 +163,10 @@
 
   "exit.unknown": "? desconocido",
   "exit.unknown_title": "Código de salida desconocido",
+  "exit.running": "en curso",
+  "exit.running_title": "Sigue en curso: la salida llega a medida que sale",
+  "exit.lost": "? perdida",
+  "exit.lost_title": "La otra PC dejó de responder antes de que terminara",
   "exit.ok": "✓ Bien",
   "exit.bad": "✗ Error · código {code}",
 
@@ -179,6 +184,7 @@
   "out.show": "Mostrar la salida",
   "out.truncated": "(recortada — se guardan los últimos 256 KB)",
   "out.empty": "(no imprimió nada)",
+  "out.waiting_output": "(todavía sin salida)",
   "out.copy": "Copiar salida",
 
   "time.just_now": "hace un momento",
@@ -220,6 +226,7 @@
   "msg.clear_fail": "No se pudieron borrar las salidas",
   "msg.new_run_ok": "Nueva salida de {host} ✓",
   "msg.new_run_bad": "Nueva salida de {host} (código {code})",
+  "msg.run_started": "Ejecutándose en {host}…",
 
   "role.select_title": "Qué podrá hacer esta persona",
   "role.viewer": "Lector",
@@ -320,6 +327,7 @@
   "err.negative": "'{name}' debe ser >= 0",
   "err.bad_ext": "extensión desconocida (usa .sh, .ps1 o .cmd)",
   "err.rev_gone": "la revisión {rev} ya no está en el historial",
+  "err.no_run": "la ejecución #{id} no existe (o ya no)",
   "err.empty_channel": "el canal '{slug}' está vacío",
   "err.watch_shell": "watch solo existe para bash (.sh) y PowerShell (.ps1)",
   "err.slug_exists": "el slug '{slug}' ya existe",
@@ -345,6 +353,7 @@
   "watch.how_ask": "pide confirmación en cada versión",
   "watch.how_direct": "directo: ejecuta cada versión sin preguntar",
   "watch.gone": "[relay] el canal {slug} ya no existe o su clave cambió: copia de nuevo el oneliner desde la web",
+  "watch.full": "[relay] ya hay {n} ejecuciones en curso: la siguiente empieza cuando termine una",
 
   "watch.sudo_prompt": "[relay] contraseña de sudo para esta sesión (Enter = no usar sudo): ",
   "watch.sudo_ok": "[relay] sudo listo: los comandos de este canal pueden usar sudo sin preguntar mientras esta terminal siga abierta",
@@ -365,6 +374,8 @@
 
   "cli.unknown_option": "opción desconocida: {opt}",
   "cli.timeout": "timeout ({secs}s): nadie ejecutó el oneliner del canal '{slug}'",
+  "cli.still_running": "la ejecución #{id} de {slug} sigue en curso tras {secs} s; síguela con: relay out {slug} -f",
+  "cli.lost": "la ejecución #{id} se perdió: la otra PC dejó de responder antes de terminar",
   "cli.waiting": "canal '{slug}' rev {rev} listo — esperando a que alguien ejecute el oneliner (máx {secs}s)…",
   "cli.no_connect": "no se pudo conectar a {url}",
   "cli.bad_slug": "slug inválido: '{slug}'",

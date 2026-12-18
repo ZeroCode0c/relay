@@ -15,10 +15,12 @@
 #   relay put  SLUG [FILE|-] [--shell S]     write the command (stdin if no file)
 #   relay rm   SLUG                          delete the channel
 #   relay run  SLUG [FILE|-] [--shell S] [--timeout SEC]
-#                                         write + wait for the output of THAT version;
-#                                         prints it and exits with the remote exit code
-#   relay wait SLUG [--rev R] [--after ID] [--timeout SEC]
-#   relay out  SLUG                          last output
+#                                         write + wait for the output of THAT version (even if
+#                                         other runs overlap); prints it live as it arrives and
+#                                         exits with the remote exit code
+#   relay wait SLUG [--rev R [--exact]] [--after ID] [--timeout SEC]
+#                                         wait for the next run and follow it live
+#   relay out  SLUG [-f]                     last output (-f: the latest run, following it live)
 #   relay runs SLUG                          run history
 #   relay oneliner SLUG [bash|powershell|cmd] [interactive|direct|watch|watch_direct] [--base URL] [--sudo]
 #                                         --sudo (bash watch): asks for the sudo password once on the
@@ -31,7 +33,8 @@
 #   relay access role ID viewer|editor|admin change someone's role
 #   relay invite NAME [viewer|editor|admin]  personal invitation: prints its link
 #
-# Exit codes: the remote exit in run/wait; 124 = nobody ran the one-liner in time;
+# Exit codes: the remote exit in run/wait; 124 = nobody ran the one-liner in time (or it is
+# still running when the timeout ends);
 # 2 = wrong usage; 3 = HTTP/server error.
 set -euo pipefail
 
@@ -115,18 +118,22 @@ cmd_put() {   # SLUG [ARCHIVO|-] [--shell S]  → deja REV y LAST_RUN
   REV="$(hdr X-Rev)"; LAST_RUN="$(hdr X-Last-Run)"
 }
 
-cmd_wait() {  # SLUG [--rev R] [--after ID] [--timeout SEG]
-  local slug="$1" rev="" after="" timeout=600; shift
+cmd_wait() {  # SLUG [--rev R [--exact]] [--after ID] [--timeout SEG]
+  # Espera a que empiece una ejecución (de la revisión R con --exact, o de R en adelante) y
+  # la sigue en vivo: imprime la salida según llega y sale con el código remoto.
+  local slug="$1" rev="" after="" exact="" timeout=600; shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev="${2:?}"; shift 2 ;;
       --after) after="${2:?}"; shift 2 ;;
+      --exact) exact=1; shift ;;
       --timeout) timeout="${2:?}"; shift 2 ;;
       *) die "$(m cli.unknown_option opt="$1")" ;;
     esac
   done
-  local q="" deadline=$((SECONDS + timeout)) left w
+  local q="&live=1" deadline=$((SECONDS + timeout)) left w
   [ -n "$rev" ] && q+="&rev=$rev"
+  [ -n "$exact" ] && q+="&exact=1"
   [ -n "$after" ] && q+="&after=$after"
   while :; do
     left=$((deadline - SECONDS))
@@ -143,9 +150,29 @@ cmd_wait() {  # SLUG [--rev R] [--after ID] [--timeout SEG]
     esac
   done
   cat "$tmp/body"
+  follow "$slug" "$(hdr X-Run)" "$(hdr X-Offset)" "$(hdr X-Running)" "$deadline" "$timeout"
+}
+
+# follow SLUG ID OFFSET RUNNING DEADLINE TIMEOUT → sigue la ejecución hasta que termine
+follow() {
+  local slug="$1" id="$2" off="${3:-0}" running="${4:-0}" deadline="$5" timeout="$6" left w
+  while [ "$running" = 1 ]; do
+    left=$((deadline - SECONDS))
+    if [ "$left" -le 0 ]; then
+      echo "relay: $(m cli.still_running id="$id" secs="$timeout" slug="$slug")" >&2
+      exit 124
+    fi
+    w=$(( left < 290 ? left : 290 ))
+    req GET "/o/$slug/$id?from=$off&wait=$w" --max-time $((w + 30))
+    ok_or_die
+    cat "$tmp/body"
+    off="$(hdr X-Offset)"; running="$(hdr X-Running)"
+  done
   local ex; ex="$(hdr X-Exit)"
+  [ "$(hdr X-Lost)" = 1 ] && echo "relay: $(m cli.lost id="$id")" >&2
   echo "── relay: run #$(hdr X-Run) · rev $(hdr X-Rev) · host $(hdr X-Host) · exit ${ex:-?}" >&2
   [[ "$ex" =~ ^[0-9]+$ ]] && exit $(( ex > 255 ? 1 : ex ))
+  [ "$(hdr X-Lost)" = 1 ] && exit 1
   exit 0
 }
 
@@ -175,11 +202,16 @@ case "$sub" in
     done
     BUMP=1 cmd_put "$@"
     echo "relay: $(m cli.waiting slug="$slug" rev="$REV" secs="$timeout")" >&2
-    cmd_wait "$slug" --rev "$REV" --after "${LAST_RUN:-0}" --timeout "$timeout" ;;
+    cmd_wait "$slug" --rev "$REV" --exact --after "${LAST_RUN:-0}" --timeout "$timeout" ;;
   wait)
     slug_ok "${1:-}"; cmd_wait "$@" ;;
   out|last)
-    slug_ok "${1:-}"; req GET "/o/$1"; ok_or_die; cat "$tmp/body"
+    slug_ok "${1:-}"
+    if [ "${2:-}" = "-f" ] || [ "${2:-}" = "--follow" ]; then     # la última, aunque siga en curso
+      req GET "/o/$1?live=1"; ok_or_die; cat "$tmp/body"
+      follow "$1" "$(hdr X-Run)" "$(hdr X-Offset)" "$(hdr X-Running)" $((SECONDS + 86400)) 86400
+    fi
+    req GET "/o/$1"; ok_or_die; cat "$tmp/body"
     echo "── relay: run #$(hdr X-Run) · rev $(hdr X-Rev) · host $(hdr X-Host) · exit $(hdr X-Exit)" >&2 ;;
   runs)
     slug_ok "${1:-}"; req GET "/o/$1/list"; ok_or_die; cat "$tmp/body" ;;

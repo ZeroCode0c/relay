@@ -26,6 +26,7 @@
   "side.status_ok": "✓ OK on {host} · {ago}",
   "side.status_bad": "✗ Failed (code {code}) on {host} · {ago}",
   "side.status_bad_nocode": "✗ Failed on {host} · {ago}",
+  "side.status_running": "● Running on {host} · {ago}",
 
   "lan.title": "Open Relay from another device",
   "lan.help": "Click to copy the address.",
@@ -162,6 +163,10 @@
 
   "exit.unknown": "? unknown",
   "exit.unknown_title": "Unknown exit code",
+  "exit.running": "running",
+  "exit.running_title": "Still running: the output arrives as it goes",
+  "exit.lost": "? lost",
+  "exit.lost_title": "The other PC stopped answering before this run finished",
   "exit.ok": "✓ OK",
   "exit.bad": "✗ Error · code {code}",
 
@@ -179,6 +184,7 @@
   "out.show": "Show the output",
   "out.truncated": "(truncated — the last 256 KB are kept)",
   "out.empty": "(printed nothing)",
+  "out.waiting_output": "(no output yet)",
   "out.copy": "Copy output",
 
   "time.just_now": "just now",
@@ -220,6 +226,7 @@
   "msg.clear_fail": "Couldn't delete the outputs",
   "msg.new_run_ok": "New output from {host} ✓",
   "msg.new_run_bad": "New output from {host} (code {code})",
+  "msg.run_started": "Running on {host}…",
 
   "role.select_title": "What this person will be able to do",
   "role.viewer": "Viewer",
@@ -320,6 +327,7 @@
   "err.negative": "'{name}' must be >= 0",
   "err.bad_ext": "unknown extension (use .sh, .ps1 or .cmd)",
   "err.rev_gone": "revision {rev} is no longer in the history",
+  "err.no_run": "run #{id} doesn't exist (anymore)",
   "err.empty_channel": "channel '{slug}' is empty",
   "err.watch_shell": "watch only exists for bash (.sh) and PowerShell (.ps1)",
   "err.slug_exists": "slug '{slug}' already exists",
@@ -345,6 +353,7 @@
   "watch.how_ask": "asks for confirmation on each version",
   "watch.how_direct": "direct: runs each version without asking",
   "watch.gone": "[relay] channel {slug} no longer exists or its key changed: copy the one-liner again from the web",
+  "watch.full": "[relay] {n} runs already in progress: the next one starts when one finishes",
 
   "watch.sudo_prompt": "[relay] sudo password for this session (Enter = don't use sudo): ",
   "watch.sudo_ok": "[relay] sudo ready: this channel's commands can use sudo without asking while this terminal stays open",
@@ -365,6 +374,8 @@
 
   "cli.unknown_option": "unknown option: {opt}",
   "cli.timeout": "timeout ({secs}s): nobody ran the one-liner of channel '{slug}'",
+  "cli.still_running": "run #{id} on {slug} is still running after {secs} s; follow it with: relay out {slug} -f",
+  "cli.lost": "run #{id} was lost: the other PC stopped answering before it finished",
   "cli.waiting": "channel '{slug}' rev {rev} ready — waiting for someone to run the one-liner (max {secs}s)…",
   "cli.no_connect": "couldn't connect to {url}",
   "cli.bad_slug": "invalid slug: '{slug}'",

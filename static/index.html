@@ -84,6 +84,7 @@ code,pre,.mono{font-family:var(--mono)}
 .status-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0;margin-top:5px;background:var(--muted)}
 .status-dot.ok{background:var(--green)}
 .status-dot.bad{background:var(--red)}
+.status-dot.run{background:var(--accent);animation:relay-blink 1s infinite}
 .status-dot.new{background:transparent;border:2px dashed var(--accent)}
 .empty-sidebar{padding:16px 14px;font-size:12px;color:var(--dim);line-height:1.6}
 .legend{display:flex;gap:12px;flex-wrap:wrap;padding:8px 14px;font-size:10px;color:var(--dim)}
@@ -228,6 +229,9 @@ textarea.code::placeholder{color:var(--muted)}
 .exit-ok{background:var(--green-d);color:var(--green)}
 .exit-bad{background:var(--red-d);color:var(--red)}
 .exit-unk{background:rgba(255,255,255,.06);color:var(--dim)}
+.exit-run{background:var(--accent-d);color:var(--accent)}
+.exit-run::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:5px;vertical-align:1px;animation:relay-blink 1s infinite}
+@keyframes relay-blink{50%{opacity:.25}}
 .run-detail{border-top:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .run-out{font-family:var(--mono);font-size:12px;line-height:1.5;white-space:pre;overflow:auto;max-height:420px;background:#080808;border-radius:6px;padding:10px 12px}
 .chev{color:var(--dim);width:10px}
@@ -752,6 +756,7 @@ function schedule(...fns){
 // ── Render: sidebar ──────────────────────────────────────────────────────────
 function lastRunText(lr){
   if (!lr) return {cls:'', text:t('side.status_never')};
+  if (lr.running) return {cls:'run', text:t('side.status_running', {host:lr.host || '?', ago:fmtAgo(lr.at)})};
   const ok = lr.exit === 0;
   const v = {host:lr.host || '?', ago:fmtAgo(lr.at), code:lr.exit};
   return {
@@ -1084,7 +1089,9 @@ function renderRunCtl(force = false){
   $('run-ctl').replaceChildren(...out);
 }
 
-function exitBadge(exit){
+function exitBadge(exit, r){
+  if (r && r.running) return h('span', {class:'exit exit-run', title:t('exit.running_title')}, t('exit.running'));
+  if (r && r.lost) return h('span', {class:'exit exit-unk', title:t('exit.lost_title')}, t('exit.lost'));
   if (exit == null) return h('span', {class:'exit exit-unk', title:t('exit.unknown_title')}, t('exit.unknown'));
   return exit === 0
     ? h('span', {class:'exit exit-ok', title:'exit 0'}, t('exit.ok'))
@@ -1120,17 +1127,25 @@ function renderRuns(){
     rows.push(h('div', {class:'run-item' + (i === 0 ? ' latest' : '')},
       h('div', {class:'run-line', onclick:() => toggleRun(key), title: t(open ? 'out.hide' : 'out.show')},
         h('span', {class:'chev'}, open ? '▾' : '▸'),
-        exitBadge(r.exit),
+        exitBadge(r.exit, r),
         h('span', {class:'run-host'}, r.host || '?'),
         h('span', {class:'run-meta'}, meta),
         h('span', {class:'run-when', title:fmtDate(r.at)}, fmtAgo(r.at))),
       open ? h('div', {class:'run-detail'},
         r.truncated ? h('div', {class:'hint'}, t('out.truncated')) : null,
-        h('pre', {class:'run-out'}, r.output || t('out.empty')),
+        h('pre', {class:'run-out', 'data-run':key}, r.output || (r.running ? t('out.waiting_output') : t('out.empty'))),
         h('div', {class:'row'},
           h('button', {class:'btn btn-sm', onclick:() => copyText(r.output || '')}, t('out.copy')))) : null));
   });
+  // Mientras llega salida, quien estaba al final del <pre> se queda al final.
+  const atEnd = {};
+  box.querySelectorAll('pre.run-out').forEach(pre => {
+    atEnd[pre.dataset.run] = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+  });
   box.replaceChildren(...rows);
+  box.querySelectorAll('pre.run-out').forEach(pre => {
+    if (atEnd[pre.dataset.run] !== false) pre.scrollTop = pre.scrollHeight;
+  });
 }
 
 function renderAll(){
@@ -1438,30 +1453,35 @@ function startPoll(id){
 }
 
 async function runLoop(id, signal){
+  // Primero la lista entera; después, lo que cambió desde la versión `v` (ejecuciones nuevas
+  // y las que siguen en curso recibiendo salida). Servidores viejos: por id (after).
   const base = pasteUrl(id, '/runs');
-  let first = true;
+  let first = true, since = null;
   while (!signal.aborted) {
     const t0 = Date.now();
     try {
       let url = base;
       if (!first) {
         const qs = [];
-        if (state.lastRunId != null) qs.push('after=' + enc(state.lastRunId));
+        if (since != null) qs.push('since=' + enc(since));
+        else if (state.lastRunId != null) qs.push('after=' + enc(state.lastRunId));
         qs.push('wait=25');
         url += '?' + qs.join('&');
       }
       const data = await api(url, {signal});
       if (signal.aborted || state.activeId !== id) return;
       const runs = (data && Array.isArray(data.runs)) ? data.runs : [];
+      if (data && data.v != null) since = data.v;
       if (first) {
         first = false;
         state.runs = runs;
         state.runsLoaded = true;
         if (runs.length) { state.lastRunId = runs[0].id; state.openRuns.add(String(runs[0].id)); }
         renderRuns();
-      } else if (runs.length) {
-        onNewRuns(id, runs);
-      } else if (Date.now() - t0 < 1500) {
+      } else if (runs.length || (data && data.ids)) {
+        onRunsChanged(id, runs, data && data.ids);
+      }
+      if (!runs.length && Date.now() - t0 < 1500) {
         // Server answered instantly with nothing: avoid a busy loop.
         await sleep(2000, signal);
       }
@@ -1473,25 +1493,43 @@ async function runLoop(id, signal){
   }
 }
 
-function onNewRuns(id, runs){
-  const known = new Set(state.runs.map(r => String(r.id)));
-  const fresh = runs.filter(r => !known.has(String(r.id)));
-  state.lastRunId = runs[0].id;
-  if (!fresh.length) return;
-  state.runs = fresh.concat(state.runs);
-  const n = fresh[0];
-  state.openRuns.add(String(n.id));
-  const p = findPaste(id);
-  if (p) {
-    p.last_run = {id:n.id, exit:n.exit, host:n.host, at:n.at};
-    p.runs_count = (p.runs_count || 0) + fresh.length;
+// Mezcla las ejecuciones que cambiaron: nuevas (aviso), en curso (salida que crece) y las
+// que terminan (aviso con el resultado). `ids`: las que existen (se borraron las demás).
+function onRunsChanged(id, runs, ids){
+  const byId = new Map(state.runs.map(r => [String(r.id), r]));
+  const fresh = [], ended = [];
+  for (const r of runs) {
+    const old = byId.get(String(r.id));
+    if (!old) fresh.push(r);
+    else if (old.running && !r.running) ended.push(r);
+    byId.set(String(r.id), r);
   }
-  // Si estabas esperando en «Ejecutar», salta a las salidas; si no, marca la pestaña.
-  if (state.tab === 'run') state.tab = 'out';
-  else if (state.tab !== 'out') state.unread += fresh.length;
-  toast(t(n.exit === 0 ? 'msg.new_run_ok' : 'msg.new_run_bad', {host:n.host || '?', code:n.exit == null ? '?' : n.exit}), n.exit != null && n.exit !== 0);
-  renderSidebar();
-  renderRuns();
+  let list = [...byId.values()];
+  if (Array.isArray(ids)) { const keep = new Set(ids.map(String)); list = list.filter(r => keep.has(String(r.id))); }
+  list.sort((a, b) => b.id - a.id);
+  const changed = runs.length || list.length !== state.runs.length;
+  state.runs = list;
+  if (list.length) state.lastRunId = list[0].id;
+  const p = findPaste(id);
+  if (p && list.length) {
+    const n = list[0];
+    p.last_run = {id:n.id, exit:n.exit, host:n.host, at:n.at, running:!!n.running, lost:!!n.lost};
+    p.runs_count = list.length;
+  }
+  if (fresh.length) {
+    const n = fresh[0];
+    state.openRuns.add(String(n.id));
+    // Si estabas esperando en «Ejecutar», salta a las salidas; si no, marca la pestaña.
+    if (state.tab === 'run') state.tab = 'out';
+    else if (state.tab !== 'out') state.unread += fresh.length;
+    if (n.running) toast(t('msg.run_started', {host:n.host || '?'}));
+  }
+  const done = fresh.filter(r => !r.running).concat(ended);
+  if (done.length) {
+    const n = done[0];
+    toast(t(n.exit === 0 ? 'msg.new_run_ok' : 'msg.new_run_bad', {host:n.host || '?', code:n.exit == null ? '?' : n.exit}), n.exit != null && n.exit !== 0);
+  }
+  if (changed) { renderSidebar(); renderRuns(); }
 }
 
 // ── Acceso: pedirlo (lo aprueba un admin con un rol) o entrar con un token ───

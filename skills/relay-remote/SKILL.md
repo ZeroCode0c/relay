@@ -60,17 +60,24 @@ pregunta al usuario cuál antes de arrancarlo:
    df -h /
    EOF
    ```
-   `relay run` escribe el comando como una revisión nueva, espera la salida de **esa**
-   revisión, la imprime y termina con el **exit code remoto**. Una línea final en stderr
-   indica `run #N · rev R · host H · exit X`.
+   `relay run` escribe el comando como una revisión nueva, espera la ejecución de **esa**
+   revisión, imprime su salida **según llega** (no hace falta esperar al final para ver
+   progreso) y termina con el **exit code remoto**. Una línea final en stderr indica
+   `run #N · rev R · host H · exit X`.
+   Puedes lanzar varios `relay run` a la vez en el mismo canal (p. ej. un comando largo y
+   consultas rápidas mientras): el watch los ejecuta en paralelo (hasta 4) y cada `relay
+   run` recibe solo la salida de su revisión. Igualmente, el humano confirma cada uno.
 4. **Interpreta el resultado:**
-   - exit `124` local → nadie ejecutó/confirmó a tiempo. Dile al usuario que confirme en la
-     máquina destino (o que relance el oneliner) y vuelve a esperar con
-     `relay wait SLUG --rev R --timeout 300` (R lo imprime `relay run`). No reenvíes el comando.
+   - exit `124` local → nadie ejecutó/confirmó a tiempo, o sigue en curso al acabar el
+     timeout (lo dice el mensaje). Si no empezó: dile al usuario que confirme en la máquina
+     destino (o que relance el oneliner) y vuelve a esperar con
+     `relay wait SLUG --rev R --exact --timeout 300` (R lo imprime `relay run`). Si sigue en
+     curso: `relay out SLUG -f` la sigue hasta el final. No reenvíes el comando.
    - exit `3` → error de conexión/servidor.
    - cualquier otro → el exit del comando remoto.
 
-Otros subcomandos: `relay out SLUG` (última salida), `relay runs SLUG` (historial),
+Otros subcomandos: `relay out SLUG` (última salida; `-f` sigue la que está en curso),
+`relay runs SLUG` (historial; `...` = en curso),
 `relay get SLUG` (comando actual), `relay rm SLUG`.
 
 ## Reglas
