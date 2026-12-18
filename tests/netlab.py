@@ -269,7 +269,7 @@ class Lab:
         self.home = None
 
     # ── Relay en la máquina server ──
-    def start_relay(self, tunnel: str = "", extra: dict | None = None):
+    def start_relay(self, tunnel: str = "", extra: dict | None = None, ignore_term: bool = False):
         self.home = tempfile.mkdtemp(dir=self.tmp, prefix="home-")
         env = dict(os.environ, RELAY_HOME=self.home, RELAY_TOKEN=TOKEN, RELAY_PORT=str(PORT),
                    RELAY_LANG="es", RELAY_TUNNEL=tunnel, PYTHONUNBUFFERED="1",
@@ -278,8 +278,12 @@ class Lab:
                    RELAY_TUNNEL_CHECK="0", LAB_TUNNEL_SOCK=self.sock, **(extra or {}))
         env.pop("RELAY_PUBLIC_URL", None)
         self.log = open(os.path.join(self.home, "relay.log"), "w+")
+        def ignore():                           # como bajo un lanzador que ignora SIGTERM/SIGINT
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
         self.relay_proc = self.server.popen([sys.executable, os.path.join(ROOT, "app.py")],
-                                            env=env, stdout=self.log, stderr=subprocess.STDOUT)
+                                            env=env, stdout=self.log, stderr=subprocess.STDOUT,
+                                            preexec_fn=ignore if ignore_term else None)
         deadline = time.time() + 10
         while time.time() < deadline:
             if self.server.bash(f"curl -fsS -o /dev/null http://127.0.0.1:{PORT}/i18n").returncode == 0:
@@ -298,7 +302,7 @@ class Lab:
         if self.relay_proc and self.relay_proc.poll() is None:
             self.relay_proc.send_signal(signal.SIGTERM)
             try:
-                self.relay_proc.wait(5)
+                self.relay_proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.relay_proc.kill()
                 self.relay_proc.wait()
@@ -405,6 +409,22 @@ class Watch:
         self.proc.wait()
 
 
+def cloudflared_pids() -> list:
+    """PIDs del cloudflared falso, leyendo /proc (ps no siempre ve dentro del laboratorio)."""
+    out = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = f.read().split(b"\0")
+            with open(f"/proc/{pid}/stat") as f:
+                zombie = f.read().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            continue
+        if len(argv) > 2 and argv[1].endswith(b"netlab.py") and argv[2] == b"cloudflared" and not zombie:
+            out.append(int(pid))
+    return out
+
+
 def s_lan(lab):
     """Sin túnel: la red local llega; la tailnet llega por la IP de Tailscale."""
     lab.start_relay()
@@ -475,7 +495,9 @@ def s_cf(lab):
     edge_timeout = 4
     lab.start_edge(edge_timeout)
     curl_env = dict(os.environ, CURL_CA_BUNDLE=lab.cert, SSL_CERT_FILE=lab.cert)
-    lab.start_relay("cloudflare", {"RELAY_CF_MAX_WAIT": str(edge_timeout - 1)})
+    # Relay arranca ignorando SIGTERM (como bajo algunos lanzadores): aun así, al pararlo,
+    # cloudflared no debe sobrevivir con el túnel abierto.
+    lab.start_relay("cloudflare", {"RELAY_CF_MAX_WAIT": str(edge_timeout - 1)}, ignore_term=True)
     try:
         url = f"https://{CF_HOST}"
         cfg = lab.api("GET", "/api/config")
@@ -512,13 +534,15 @@ def s_cf(lab):
             w.stop()
         cuts = open(lab.sock + ".524").read() if os.path.exists(lab.sock + ".524") else ""
         eq(cuts, "", "ninguna petición cortada por el borde (524)")
-        # Al parar Relay se cierra el túnel: el borde ya no llega a nada.
+        # Al parar Relay se cierra el túnel, enseguida (cloudflared obedece a SIGTERM aunque
+        # Relay lo ignorara al arrancar): el borde ya no llega a nada.
+        t0 = time.time()
         lab.stop_relay()
+        ok(time.time() - t0 < 1.5, f"Relay tardó {time.time() - t0:.1f}s en parar (¿cloudflared ignoró SIGTERM?)")
         time.sleep(0.5)
         r = lab.netpc.bash(f"curl -s -o /dev/null -w '%{{http_code}}' {url}/i18n", env=curl_env)
         eq(r.stdout, "502", "sin túnel tras parar Relay")
-        alive = lab.server.bash(f"pgrep -f '{__file__} cloudflared'").stdout.strip()
-        eq(alive, "", "cloudflared cerrado con Relay")
+        eq(cloudflared_pids(), [], "cloudflared cerrado con Relay")
     finally:
         lab.stop_relay()
         lab.stop_edge()
@@ -530,6 +554,10 @@ SCENARIOS = [("lan", "red local, sin túnel", s_lan),
 
 
 def inner(wanted: set) -> int:
+    # util-linux < 2.38: `unshare --fork` deja SIGINT y SIGTERM ignorados en el hijo, y las
+    # «máquinas» lo heredarían. Por defecto, como en un sistema normal.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
     lab = Lab()
     failed = 0
     try:

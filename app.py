@@ -991,6 +991,16 @@ def _edge_answers(url: str) -> bool:
         return False
 
 
+def _default_signals() -> None:
+    """En el hijo, antes de exec: señales por defecto. Si Relay se arrancó ignorando SIGTERM
+    o SIGINT (algunos lanzadores lo hacen), cloudflared lo heredaría y sobreviviría a Relay
+    con el túnel público abierto."""
+    import signal
+    for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
+
+
 def start_cloudflare() -> None:
     """Abre un túnel rápido de Cloudflare hacia este servidor (en segundo plano)."""
     L = DEFAULT_LANG
@@ -1003,7 +1013,7 @@ def start_cloudflare() -> None:
         proc = subprocess.Popen(cmd + ["tunnel", "--no-autoupdate", "--url", f"http://{target}:{PORT}"],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, text=True, errors="replace",
-                                start_new_session=True)
+                                start_new_session=True, preexec_fn=_default_signals)
     except OSError as e:
         raise SystemExit(tr("tun.cf_missing", L) + f" ({e})")
     tunnel.update(mode="cloudflare", proc=proc)
@@ -1057,7 +1067,7 @@ def stop_tunnel() -> None:
         kill = getattr(os, "killpg", None)
         try:
             kill(proc.pid, 15) if kill else proc.terminate()
-            proc.wait(5)
+            proc.wait(2)
         except (OSError, subprocess.TimeoutExpired):
             try:
                 kill(proc.pid, 9) if kill else proc.kill()
